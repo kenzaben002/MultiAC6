@@ -7,3 +7,6 @@ numba
 pyyaml
 rospkg
 sympy
+# numpy 2 breaks pybullet calls in the simulation (setJointMotorControlArray)
+numpy<2
+wandb
