@@ -12,24 +12,27 @@ Institut Pascal UMR6602
 melodie.daniel@sigma-clermont.fr
 """
 
+import os
+
+# JAX GPU memory : must be set BEFORE jax / sbx is imported.
+# By default JAX preallocates 75% of the GPU memory at startup -> disabled here
+# (needed when several training processes share the same GPU, see ddpg "n_envs").
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+# os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = ".75"  # uncomment to cap JAX to 75% of the GPU instead
+
 import sys
 import gym
 import numpy as np
 import random
-import torch
-import os
-
-import matplotlib.pyplot as plt
-from ddpg import DDPGagent
-from utils import *
 
 import argparse
-import os
 import time
 from datetime import datetime
 
-from mpi4py import MPI
 import pybullet as p
+
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
+from sbx_utils import BulletEnvAdapter, EpisodeLoggerCallback, make_ddpg, load_ddpg, save_model, predict
 
 import gym_panda_frite
 from database_frite import Database_Frite
@@ -48,6 +51,40 @@ parser.add_argument('--config_file', default='./configs/default/default.json', t
 
 args = parser.parse_args()
 
+
+def build_env(json_decoder, gui, rank, db=None):
+	"""Create one pybullet simulation + PandaFriteEnvComplete + reward wrapper (one per process : pybullet uses a global client)."""
+	env_name = json_decoder.config_data["env"]["name"]
+	env_reward_type = json_decoder.config_data["env"]["reward_parameters"]["reward_index"]
+
+	env_pybullet = Environment(json_decoder=json_decoder, gui=gui)
+	env_pybullet.startThread()
+
+	if db is None:
+		db = Database_Frite(json_decoder=json_decoder)
+
+	# what kind of reward ? ( 0 = Mean, 1 = Max, 2 = DTW)
+	if env_reward_type == 0:
+			env = PandaFriteEnvWrapperRewardMean(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=gui, env_rank=rank))
+	elif env_reward_type == 1:
+			env = PandaFriteEnvWrapperRewardMax(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=gui, env_rank=rank))
+	elif env_reward_type == 2:
+			env = PandaFriteEnvWrapperRewardDTW(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=gui, env_rank=rank))
+	else:
+			raise RuntimeError("=> NO REWARD TYPE SPECIFIED INTO CONFIG FILE !!!!")
+
+	env.seed(json_decoder.config_data["env"]["random_seed"] + rank)
+	return env
+
+
+def make_train_env(json_decoder, gui, rank, n_steps):
+	def _init():
+		env = build_env(json_decoder, gui, rank)
+		# old training loop called reset_env_bullet() at every episode
+		return BulletEnvAdapter(env, n_steps=n_steps, reset_env_each_episode=True, rank=rank, gui=gui)
+	return _init
+
+
 def main():
 	
 	if not os.path.isfile(args.config_file):
@@ -58,8 +95,7 @@ def main():
 
 	os.environ['OMP_NUM_THREADS'] = '1'
 	os.environ['MKL_NUM_THREADS'] = '1'
-	os.environ['IN_MPI'] = '1'
-	
+
 	env_name = json_decoder.config_data["env"]["name"]
 	env_random_seed = json_decoder.config_data["env"]["random_seed"]
 	env_time_set_action = json_decoder.config_data["env"]["time_set_action"]
@@ -70,65 +106,44 @@ def main():
 	print("env_random_seed = {}".format(env_random_seed))
 	print("env_time_set_action = {}".format(env_time_set_action))
 	
-	ddpg_cuda = json_decoder.config_data["ddpg"]["cuda"]
-	ddpg_max_memory_size = json_decoder.config_data["ddpg"]["max_memory_size"]
-	ddpg_batch_size = json_decoder.config_data["ddpg"]["batch_size"]
-	ddpg_log_interval = json_decoder.config_data["ddpg"]["log_interval"]
-	
-	print("** DDPG PARAMETERS **")
-	print("ddpg_cuda = {}".format(ddpg_cuda))
+	ddpg_config = json_decoder.config_data["ddpg"]
+	ddpg_max_memory_size = ddpg_config["max_memory_size"]
+	ddpg_batch_size = ddpg_config["batch_size"]
+	ddpg_log_interval = ddpg_config["log_interval"]
+	# number of simulations trained in parallel (replaces the MPI ranks), optional in config
+	ddpg_n_envs = ddpg_config.get("n_envs", 1)
+	if args.gui and ddpg_n_envs > 1:
+		print("GUI mode : force ddpg_n_envs = 1")
+		ddpg_n_envs = 1
+
+	print("** DDPG (sbx) PARAMETERS **")
 	print("ddpg_batch_size = {}".format(ddpg_batch_size))
 	print("ddpg_max_memory_size = {}".format(ddpg_max_memory_size))
 	print("ddpg_log_interval = {}".format(ddpg_log_interval))
-	
+	print("ddpg_n_envs = {}".format(ddpg_n_envs))
+
 	log_name = json_decoder.config_data["log"]["name"]
 	database_name = json_decoder.config_data["database"]["name"]
-	
+
 	print("** LOG PARAMETERS **")
 	print("log_name = {}".format(log_name))
-	
-	rank = MPI.COMM_WORLD.Get_rank()
-    
+
+	rank = 0
+
 	if not os.path.isfile(json_decoder.config_dir_name  + database_name):
 		raise RuntimeError("=> Database file to load does not exit : " + json_decoder.config_dir_name  + database_name)
 		return
-		
-	if rank == 0:
-		file_log = open(json_decoder.config_dir_name + log_name, "w+")
-		
-	env_pybullet = Environment(json_decoder=json_decoder, gui=args.gui)
-	env_pybullet.startThread()
-	
-	db = Database_Frite(json_decoder=json_decoder)
-	
-	# what kind of reward ? ( 0 = Mean, 1 = Max, 2 = DTW)
-	if env_reward_type == 0:
-			env = PandaFriteEnvWrapperRewardMean(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
-	elif env_reward_type == 1:
-			env = PandaFriteEnvWrapperRewardMax(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
-	
-	elif env_reward_type == 2:
-			env = PandaFriteEnvWrapperRewardDTW(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
-	else:
-			raise RuntimeError("=> NO REWARD TYPE SPECIFIED INTO CONFIG FILE !!!!")
-			return
-	
-	#env = gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank)
-	#env = PandaFriteEnvWrapperRewardMax(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
-	#env = PandaFriteEnvWrapperRewardMean(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
-	
-	env.seed(env_random_seed + MPI.COMM_WORLD.Get_rank())
-	torch.manual_seed(env_random_seed + MPI.COMM_WORLD.Get_rank())
-	#np.random.seed(env_random_seed + MPI.COMM_WORLD.Get_rank())
-    
-	if (ddpg_cuda):
-		torch.cuda.manual_seed(env_random_seed + MPI.COMM_WORLD.Get_rank())
-    
-	agent = DDPGagent(ddpg_cuda, num_states=env.get_nb_obs_values(), num_actions=env.get_nb_action_values(), max_memory_size=ddpg_max_memory_size, directory=json_decoder.config_dir_name+'env_panda/')
-	noise = OUNoise(env.get_nb_action_values(), env.get_action_space_low() , env.get_action_space_high())
-    
-	list_global_rewards = []
-    
+
+	file_log = open(json_decoder.config_dir_name + log_name, "w+")
+
+	# sbx model saved as <config_dir>/env_panda/model.zip
+	model_path = json_decoder.config_dir_name + 'env_panda/model'
+
+	# in train mode the simulations are created inside the vectorized env (one per process)
+	if args.mode != 'train':
+		db = Database_Frite(json_decoder=json_decoder)
+		env = build_env(json_decoder, args.gui, rank, db=db)
+
 	if args.mode == 'test':
 		print("TEST MODE !")
 		
@@ -136,7 +151,7 @@ def main():
 		
 		file_log.write("mode test !\n")
 		
-		agent.load()
+		model = load_ddpg(model_path)
 		n_episodes = json_decoder.config_data["env_test"]["n_episodes"]
 		n_steps = json_decoder.config_data["env_test"]["n_steps"]
 		do_reset_env = json_decoder.config_data["env"]["do_reset_env"]
@@ -195,7 +210,7 @@ def main():
 			current_distance_error = 0
 			
 			for step in range(n_steps):
-				action = agent.get_action(state)
+				action = predict(model, state)
 				
 				print("action={}".format(action))
 				file_log.write("action = {}\n".format(action))
@@ -265,114 +280,55 @@ def main():
 	elif args.mode == 'train':
 		print("TRAIN MODE !")
 		start=datetime.now()
-		
+
 		n_episodes = json_decoder.config_data["env_train"]["n_episodes"]
 		n_steps = json_decoder.config_data["env_train"]["n_steps"]
-		ddpg_load = json_decoder.config_data["ddpg"]["load"]
-		
+		ddpg_load = ddpg_config["load"]
+
 		print("** ENV MODE TRAIN OPTIONS **")
 		print("n_episodes = {}".format(n_episodes))
 		print("n_steps = {}".format(n_steps))
 		print("ddpg_load = {}".format(ddpg_load))
-		
-		if rank == 0:
-			f_mean_rewards = open(json_decoder.config_dir_name + "mean_rewards.txt", "w+")
-			f_max_rewards = open(json_decoder.config_dir_name + "max_rewards.txt", "w+")
-			f_min_rewards = open(json_decoder.config_dir_name + "min_rewards.txt", "w+")
-			file_log.write("** ENV MODE TRAIN OPTIONS **\n")
-			file_log.write("config_file = {}\n".format(args.config_file))
-			file_log.write("n_episodes = {}\n".format(n_episodes))
-			file_log.write("n_steps = {}\n".format(n_steps))
-			file_log.write("ddpg_load = {}\n".format(ddpg_load))
-			file_log.flush()
-			
-		
+
+		file_log.write("** ENV MODE TRAIN OPTIONS **\n")
+		file_log.write("config_file = {}\n".format(args.config_file))
+		file_log.write("n_episodes = {}\n".format(n_episodes))
+		file_log.write("n_steps = {}\n".format(n_steps))
+		file_log.write("ddpg_load = {}\n".format(ddpg_load))
+		file_log.write("ddpg_n_envs = {}\n".format(ddpg_n_envs))
+		file_log.flush()
+
+		# One pybullet simulation per env. pybullet uses a global client per process,
+		# so with several envs each one must run in its own process (SubprocVecEnv).
+		env_fns = [make_train_env(json_decoder, args.gui, env_rank, n_steps) for env_rank in range(ddpg_n_envs)]
+		if ddpg_n_envs == 1:
+			vec_env = DummyVecEnv(env_fns)
+		else:
+			vec_env = SubprocVecEnv(env_fns, start_method="spawn")
+
 		if ddpg_load:
-			agent.load()
-			
-		global_step_number = 0
-		episode_reward_previous = -300
-		
-		# initial error
-		initial_error = 0
-		
-		for episode in range(n_episodes):
-			#print("** rank {}, episode {}".format(rank,episode))
-			env.reset_env_bullet()
-			
-			state, initial_error = env.reset_bullet()
-				
-			if (args.gui):
-				env.draw_env_box()
-				env.draw_frite_parameters()
-			   
-			noise.reset()
-			episode_reward = 0
-			exploded = False
-			
-			for step in range(n_steps):
-				action = agent.get_action(state)
-				action = noise.get_action(action, step)
-				new_state, reward, done, info = env.step_bullet(action,rank,episode,step)
-				if info['exploded']:
-					exploded = True
-					print('*** Exploded dedected [{}] rank is: {}, episode is: {}'.format(datetime.now(), rank, episode))
-					break
-				agent.memory.push(state, action, reward, new_state, done)
-				global_step_number += 1
+			model = load_ddpg(model_path, vec_env=vec_env, ddpg_config=ddpg_config, n_envs=ddpg_n_envs)
+		else:
+			model = make_ddpg(vec_env, ddpg_config, ddpg_n_envs, seed=env_random_seed)
 
-				if len(agent.memory) > ddpg_batch_size:
-					agent.update(ddpg_batch_size)
+		# writes mean/min/max_rewards.txt, saves every log_interval episodes, stops after n_episodes
+		callback = EpisodeLoggerCallback(n_envs=ddpg_n_envs, n_episodes=n_episodes, log_interval=ddpg_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log)
 
-				state = new_state
-				episode_reward += reward
-				
-				if rank==0:
-				   print('=> [{}] rank is: {}, episode is: {}, step is: {}, action is: {}'.format(datetime.now(), rank, episode, step, action))
+		# upper bound : the callback stops training after n_episodes (x n_envs) episodes
+		model.learn(total_timesteps=n_episodes * n_steps * ddpg_n_envs, callback=callback, reset_num_timesteps=not ddpg_load)
 
-			#print('[{}] rank is: {}, episode is: {}, episode reward is: {:.3f}'.format(datetime.now(), rank, episode, episode_reward))
-			
-			if exploded:
-				episode_reward = epsiode_reward_previous
-				print('*** Exploded before reset env [{}] rank is: {}, episode is: {}, episode reward is: {:.3f}'.format(datetime.now(), rank, episode, episode_reward))
-				env.reset_env_bullet()
-				print('*** Exploded after reset env [{}] rank is: {}, episode is: {}, episode reward is: {:.3f}'.format(datetime.now(), rank, episode, episode_reward))
-			else:
-				epsiode_reward_previous = episode_reward
-			
-			global_reward = MPI.COMM_WORLD.allreduce(episode_reward, op=MPI.SUM)/MPI.COMM_WORLD.Get_size()
-			list_global_rewards.append(global_reward)
-			
-			min_reward = MPI.COMM_WORLD.allreduce(episode_reward, op=MPI.MIN)
-			max_reward = MPI.COMM_WORLD.allreduce(episode_reward, op=MPI.MAX)
-			
-			if rank == 0:
-				f_mean_rewards.write("{} {:.3f}\n".format(episode,global_reward))
-				f_min_rewards.write("{} {:.3f}\n".format(episode, min_reward ))
-				f_max_rewards.write("{} {:.3f}\n".format(episode, max_reward))
-				print('=> [{}] episode is: {}, eval success rate is: {:.3f}'.format(datetime.now(), episode, list_global_rewards[episode]))
-				file_log.write('=> [{}] episode is: {}, eval success rate is: {:.3f}\n'.format(datetime.now(), episode, list_global_rewards[episode])) 
-				file_log.flush()
-				f_mean_rewards.flush()
-				f_min_rewards.flush()
-				f_max_rewards.flush()
-				
-				if episode % ddpg_log_interval == 0:
-					agent.save()
-				  
-		if rank == 0:          
-			agent.save()
-			print("end mode train !")
-			print("time elapsed = {}".format(datetime.now()-start))
-			file_log.write("end mode train !\n")
-			file_log.write("time elapsed = {}\n".format(datetime.now()-start))
-			file_log.close()
-			f_mean_rewards.close()
-			f_min_rewards.close()
-			f_max_rewards.close()
+		save_model(model, model_path)
+		vec_env.close()
+		print("end mode train !")
+		print("time elapsed = {}".format(datetime.now()-start))
+		file_log.write("end mode train !\n")
+		file_log.write("time elapsed = {}\n".format(datetime.now()-start))
+		file_log.close()
 	
 	elif args.mode == 'test_real':
 		print("TEST REAL MODE !")
+
+		model = load_ddpg(model_path)
 
 		file_log.write("mode test real !\n")
 
@@ -466,12 +422,10 @@ def main():
 
 			print("Execute RL !")
 
-			agent.load()
-
 			current_distance_error = 0
 
 			for step in range(n_steps):
-				action = agent.get_action(state)
+				action = predict(model, state)
 
 				print("action={}".format(action))
 				file_log.write("action = {}\n".format(action))

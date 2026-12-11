@@ -31,7 +31,10 @@ from gym_panda_frite.envs.debug_gui import Debug_Gui
 from gym_panda_frite.envs.panda_robot import PandaArm
 from gym_panda_frite.envs.ik_dh import IK_DH
 
-from ddpg import DDPGagent
+# JAX GPU memory : disable the default 75% preallocation (only effective if jax is not yet initialized)
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+# os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = ".75"  # uncomment to cap JAX to 75% of the GPU instead
+from sbx import DDPG
 
 # FOR ROS ONLY ==============
 """
@@ -162,15 +165,17 @@ class PandaFriteEnvComplete(gym.Env):
 		self.env_file_log.write("init : initial_pos_gripper = {}, initial_orien_gripper = {}\n".format(self.initial_pos_gripper, self.initial_orien_gripper))
 		self.env_file_log.flush()
 			
-		# create agent rotation gripper
-		self.create_agent_rotation_gripper()
-		
 		# create debug gui tools
 		self.debug_gui = Debug_Gui(env = self)
-		
+
 		# read gripper orientation
 		self.read_gripper_orientation()
-		
+
+		# create agent rotation gripper (frozen sbx model, only needed in 'from_agent' mode)
+		self.agent_rotation_gripper = None
+		if self.is_gripper_orien_from_agent():
+			self.create_agent_rotation_gripper()
+
 		# read all spaces from json config file
 		self.read_all_spaces()
 		
@@ -218,16 +223,17 @@ class PandaFriteEnvComplete(gym.Env):
 	
 	
 	def create_agent_rotation_gripper(self):
-		# Create and load DDPG Agent of Rotation Gripper
-		ddpg_cuda = self.json_decoder.config_data["ddpg"]["cuda"]
-		ddpg_max_memory_size = self.json_decoder.config_data["ddpg"]["max_memory_size"]
-		
-		num_states_rotation_gripper = self.json_decoder.config_data["env"]["rotation_gripper_parameters"]["num_states"]
-		num_actions_rotation_gripper = self.json_decoder.config_data["env"]["rotation_gripper_parameters"]["num_actions"]
-		
-		self.agent_rotation_gripper = DDPGagent(ddpg_cuda, num_states=num_states_rotation_gripper, num_actions=num_actions_rotation_gripper, max_memory_size=ddpg_max_memory_size, directory=self.json_decoder.config_dir_name+'env_rotation_gripper/')
-		self.agent_rotation_gripper.load()
-		
+		# Load the trained (frozen) sbx DDPG Agent of Rotation Gripper (trained with main_rotation_gripper.py)
+		model_path = self.json_decoder.config_dir_name + 'env_rotation_gripper/model.zip'
+		if not os.path.isfile(model_path):
+			raise RuntimeError("=> Rotation gripper sbx model does not exist : " + model_path + " (train it with main_rotation_gripper.py)")
+		self.agent_rotation_gripper = DDPG.load(model_path)
+		print("rotation gripper agent loaded from {}".format(model_path))
+
+	def predict_gripper_orientation(self, state_rotation_gripper):
+		action, _ = self.agent_rotation_gripper.predict(np.asarray(state_rotation_gripper, dtype=np.float32), deterministic=True)
+		return action
+
 	def reset_env_bullet(self, use_frite=True):
 		self.update_cross_is_running = False
 		
@@ -270,7 +276,7 @@ class PandaFriteEnvComplete(gym.Env):
 			
 		if self.is_gripper_orien_from_agent():
 			state_rotation_gripper = np.concatenate((np.array([0.0,0.0,0.0]), self.goal.flatten(), self.desired_initial_gripper_orientation))
-			self.gripper_orientation_to_add = self.agent_rotation_gripper.get_action(state_rotation_gripper)
+			self.gripper_orientation_to_add = self.predict_gripper_orientation(state_rotation_gripper)
 			print("rotation gripper from agent = {}".format(self.gripper_orientation_to_add))
 		
 		self.go_to_gripper_orientation_bullet()
@@ -1613,7 +1619,7 @@ class PandaFriteEnvComplete(gym.Env):
 			
 		if self.is_gripper_orien_from_agent():
 			state_rotation_gripper = np.concatenate((np.array([0.0,0.0,0.0]), self.goal.flatten(), self.desired_initial_gripper_orientation))
-			self.gripper_orientation_to_add = self.agent_rotation_gripper.get_action(state_rotation_gripper)
+			self.gripper_orientation_to_add = self.predict_gripper_orientation(state_rotation_gripper)
 			print("rotation gripper from agent = {}".format(self.gripper_orientation_to_add))
 		
 		self.go_to_gripper_orientation_ros()

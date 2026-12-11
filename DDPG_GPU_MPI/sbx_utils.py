@@ -1,0 +1,240 @@
+"""
+Helpers to train / run the agents with the DDPG of sbx (Stable Baselines Jax).
+
+- BulletEnvAdapter : turns a gym_panda_frite env (reset_bullet / step_bullet API)
+  into a standard gymnasium.Env usable by sbx.
+- EpisodeLoggerCallback : writes mean/min/max rewards files, log file,
+  periodic saves, and stops after a given number of episodes.
+- make_ddpg / load_ddpg : create or load an sbx DDPG with the hyperparameters
+  of the old hand-written PyTorch DDPG.
+
+IMPORTANT : this module imports JAX (through sbx). The JAX GPU memory env
+variables must be set BEFORE importing it (see top of main_*.py).
+"""
+
+import os
+import numpy as np
+import gymnasium
+from gymnasium import spaces as gym_spaces
+
+from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.noise import OrnsteinUhlenbeckActionNoise, VectorizedActionNoise
+from sbx import DDPG
+
+
+def to_gymnasium_box(space):
+	return gym_spaces.Box(low=np.asarray(space.low, dtype=np.float32), high=np.asarray(space.high, dtype=np.float32), dtype=np.float32)
+
+
+class BulletEnvAdapter(gymnasium.Env):
+	"""
+	Wrap a gym_panda_frite env so sbx can drive it.
+
+	reset() : optionally reset_env_bullet() (reload the whole pybullet world), then reset_bullet().
+	step()  : step_bullet(), episode ends when :
+	            - done is True (goal reached)            -> terminated
+	            - n_steps reached                        -> truncated
+	            - simulation exploded (info['exploded']) -> truncated, and the
+	              world is reloaded at the next reset. The exploded transition is
+	              replaced by the last valid observation (reward of the previous step)
+	              so that no garbage state goes into the replay buffer.
+	"""
+
+	metadata = {"render_modes": []}
+
+	def __init__(self, env, n_steps, reset_env_each_episode=False, rank=0, gui=False):
+		super().__init__()
+		self.env = env
+		self.n_steps = n_steps
+		self.reset_env_each_episode = reset_env_each_episode
+		self.rank = rank
+		self.gui = gui
+
+		self.observation_space = to_gymnasium_box(env.observation_space)
+		self.action_space = to_gymnasium_box(env.action_space)
+
+		self.episode = -1
+		self.step_count = 0
+		self.episode_reward = 0.0
+		self.need_reset_env = False
+		self.last_obs = None
+		self.last_reward = 0.0
+
+	def reset(self, *, seed=None, options=None):
+		super().reset(seed=seed)
+		if seed is not None:
+			self.env.seed(seed)
+
+		if self.reset_env_each_episode or self.need_reset_env:
+			self.env.reset_env_bullet()
+		self.need_reset_env = False
+
+		out = self.env.reset_bullet()
+		info = {}
+		# PandaFriteEnvWrapperReward* return (obs, initial_error), rotation gripper env returns obs only
+		if isinstance(out, tuple):
+			obs, initial_error = out
+			info['initial_error'] = initial_error
+		else:
+			obs = out
+
+		if self.gui:
+			self.env.draw_env_box()
+			self.env.draw_frite_parameters()
+
+		self.episode += 1
+		self.step_count = 0
+		self.episode_reward = 0.0
+		self.last_reward = 0.0
+		self.last_obs = np.asarray(obs, dtype=np.float32)
+		return self.last_obs, info
+
+	def step(self, action):
+		obs, reward, done, info = self.env.step_bullet(np.asarray(action), self.rank, self.episode, self.step_count)
+		self.step_count += 1
+		info = dict(info)
+
+		exploded = bool(info.get('exploded', False))
+		if exploded:
+			print('*** Exploded detected, rank is: {}, episode is: {}, step is: {}'.format(self.rank, self.episode, self.step_count))
+			self.need_reset_env = True
+			obs = self.last_obs
+			reward = self.last_reward
+			terminated = False
+			truncated = True
+		else:
+			obs = np.asarray(obs, dtype=np.float32)
+			reward = float(reward)
+			terminated = bool(done)
+			truncated = self.step_count >= self.n_steps
+
+		self.last_obs = obs
+		self.last_reward = reward
+		self.episode_reward += reward
+
+		if terminated or truncated:
+			info['episode_reward'] = self.episode_reward
+			info['episode_exploded'] = exploded
+
+		return obs, reward, terminated, truncated, info
+
+
+class EpisodeLoggerCallback(BaseCallback):
+	"""
+	Replaces the logging of the old MPI training loop.
+	Every n_envs finished episodes (= one "episode" of the old N MPI ranks) it writes
+	the mean / min / max episode reward in mean_rewards.txt, min_rewards.txt, max_rewards.txt.
+	Saves the model every log_interval of those episodes, and stops training after n_episodes.
+	An exploded episode takes the reward of the previous episode of the same env (as before).
+	"""
+
+	def __init__(self, n_envs, n_episodes, log_interval, save_path, log_dir, file_log, verbose=0):
+		super().__init__(verbose)
+		self.n_envs = n_envs
+		self.n_episodes = n_episodes
+		self.log_interval = log_interval
+		self.save_path = save_path
+		self.file_log = file_log
+		self.f_mean_rewards = open(os.path.join(log_dir, "mean_rewards.txt"), "w+")
+		self.f_max_rewards = open(os.path.join(log_dir, "max_rewards.txt"), "w+")
+		self.f_min_rewards = open(os.path.join(log_dir, "min_rewards.txt"), "w+")
+		self.previous_rewards = [-300.0] * n_envs
+		self.pending_rewards = []
+		self.episode = 0
+
+	def _on_step(self):
+		for i, info in enumerate(self.locals["infos"]):
+			if 'episode_reward' not in info:
+				continue
+			if info.get('episode_exploded', False):
+				episode_reward = self.previous_rewards[i]
+			else:
+				episode_reward = info['episode_reward']
+				self.previous_rewards[i] = episode_reward
+			self.pending_rewards.append(episode_reward)
+
+			if len(self.pending_rewards) >= self.n_envs:
+				self._log_episode()
+				if self.episode >= self.n_episodes:
+					return False
+		return True
+
+	def _log_episode(self):
+		rewards = np.array(self.pending_rewards)
+		self.pending_rewards = []
+		mean_reward, min_reward, max_reward = rewards.mean(), rewards.min(), rewards.max()
+
+		self.f_mean_rewards.write("{} {:.3f}\n".format(self.episode, mean_reward))
+		self.f_min_rewards.write("{} {:.3f}\n".format(self.episode, min_reward))
+		self.f_max_rewards.write("{} {:.3f}\n".format(self.episode, max_reward))
+		for f in (self.f_mean_rewards, self.f_min_rewards, self.f_max_rewards):
+			f.flush()
+
+		print('=> episode is: {}, eval success rate is: {:.3f}'.format(self.episode, mean_reward))
+		self.file_log.write('=> episode is: {}, eval success rate is: {:.3f}\n'.format(self.episode, mean_reward))
+		self.file_log.flush()
+
+		if self.episode % self.log_interval == 0:
+			save_model(self.model, self.save_path)
+
+		self.episode += 1
+
+	def _on_training_end(self):
+		for f in (self.f_mean_rewards, self.f_min_rewards, self.f_max_rewards):
+			f.close()
+
+
+def make_action_noise(num_actions, n_envs):
+	# same OU noise as the old utils.OUNoise (mu=0, theta=0.15, sigma=0.3)
+	noise = OrnsteinUhlenbeckActionNoise(mean=np.zeros(num_actions), sigma=0.3 * np.ones(num_actions), theta=0.15, dt=1.0)
+	if n_envs > 1:
+		noise = VectorizedActionNoise(noise, n_envs)
+	return noise
+
+
+def ddpg_kwargs(ddpg_config, n_envs):
+	# hyperparameters of the old hand-written DDPG (ddpg.py)
+	batch_size = ddpg_config["batch_size"]
+	return dict(
+		learning_rate=1e-4,                 # actor
+		qf_learning_rate=1e-3,              # critic
+		buffer_size=ddpg_config["max_memory_size"],
+		learning_starts=batch_size,         # old code : update only if len(memory) > batch_size
+		batch_size=batch_size,
+		tau=1e-2,
+		gamma=0.99,
+		train_freq=1,
+		gradient_steps=ddpg_config.get("gradient_steps", 1),
+		policy_kwargs=dict(net_arch=[256, 256]),
+	)
+
+
+def make_ddpg(vec_env, ddpg_config, n_envs, seed):
+	return DDPG("MlpPolicy", vec_env, action_noise=make_action_noise(vec_env.action_space.shape[0], n_envs), seed=seed, verbose=0, **ddpg_kwargs(ddpg_config, n_envs))
+
+
+def load_ddpg(path, vec_env=None, ddpg_config=None, n_envs=1):
+	"""Load a saved sbx DDPG (path with or without .zip). Give vec_env + ddpg_config to continue training."""
+	if vec_env is None:
+		model = DDPG.load(path)
+	else:
+		model = DDPG.load(path, env=vec_env)
+		model.action_noise = make_action_noise(vec_env.action_space.shape[0], n_envs)
+	print("====================================")
+	print("model has been loaded from {}".format(path))
+	print("====================================")
+	return model
+
+
+def save_model(model, path):
+	os.makedirs(os.path.dirname(path), exist_ok=True)
+	model.save(path)
+	print("====================================")
+	print("Model has been saved to {}".format(path))
+	print("====================================")
+
+
+def predict(model, state):
+	"""Deterministic action (no noise), same role as the old DDPGagent.get_action()."""
+	action, _ = model.predict(np.asarray(state, dtype=np.float32), deterministic=True)
+	return action

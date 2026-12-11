@@ -7,3 +7,7 @@ numba
 pyyaml
 rospkg
 sympy
+# DDPG from sbx (Stable Baselines Jax). For GPU install jax with CUDA : pip install -U "jax[cuda12]"
+sbx-rl
+jax
+gymnasium
