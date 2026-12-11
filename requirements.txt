@@ -11,3 +11,6 @@ sympy
 sbx-rl
 jax
 gymnasium
+# numpy 2 breaks pybullet calls in the simulation (setJointMotorControlArray); jax then resolves to a numpy-1 compatible version
+numpy<2
+wandb
