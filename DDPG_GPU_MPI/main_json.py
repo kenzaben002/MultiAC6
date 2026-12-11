@@ -40,6 +40,7 @@ from gym_panda_frite.envs.panda_frite_env_wrapper_reward_mean import PandaFriteE
 from gym_panda_frite.envs.panda_frite_env_wrapper_reward_dtw import PandaFriteEnvWrapperRewardDTW
 
 from json_decoder import JsonDecoder
+import wandb
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--mode', default='train', type=str) # mode = 'train' or 'test' or 'test_real' or 'generate_db'
@@ -289,7 +290,10 @@ def main():
 		
 		if ddpg_load:
 			agent.load()
-			
+
+		if rank == 0:
+			wandb.init(project="multiac6", name=args.config_file, config=json_decoder.config_data)
+
 		global_step_number = 0
 		episode_reward_previous = -300
 		
@@ -347,6 +351,7 @@ def main():
 			max_reward = MPI.COMM_WORLD.allreduce(episode_reward, op=MPI.MAX)
 			
 			if rank == 0:
+				wandb.log({"episode": episode, "reward/mean": global_reward, "reward/min": min_reward, "reward/max": max_reward})
 				f_mean_rewards.write("{} {:.3f}\n".format(episode,global_reward))
 				f_min_rewards.write("{} {:.3f}\n".format(episode, min_reward ))
 				f_max_rewards.write("{} {:.3f}\n".format(episode, max_reward))
@@ -362,6 +367,7 @@ def main():
 				  
 		if rank == 0:          
 			agent.save()
+			wandb.finish()
 			print("end mode train !")
 			print("time elapsed = {}".format(datetime.now()-start))
 			file_log.write("end mode train !\n")
