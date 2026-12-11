@@ -14,6 +14,7 @@ variables must be set BEFORE importing it (see top of main_*.py).
 
 import os
 import numpy as np
+import wandb
 import gymnasium
 from gymnasium import spaces as gym_spaces
 
@@ -163,6 +164,9 @@ class EpisodeLoggerCallback(BaseCallback):
 		rewards = np.array(self.pending_rewards)
 		self.pending_rewards = []
 		mean_reward, min_reward, max_reward = rewards.mean(), rewards.min(), rewards.max()
+
+		if wandb.run is not None:
+			wandb.log({"episode": self.episode, "reward/mean": mean_reward, "reward/min": min_reward, "reward/max": max_reward})
 
 		self.f_mean_rewards.write("{} {:.3f}\n".format(self.episode, mean_reward))
 		self.f_min_rewards.write("{} {:.3f}\n".format(self.episode, min_reward))

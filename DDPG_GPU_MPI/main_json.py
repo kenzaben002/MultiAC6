@@ -43,6 +43,7 @@ from gym_panda_frite.envs.panda_frite_env_wrapper_reward_mean import PandaFriteE
 from gym_panda_frite.envs.panda_frite_env_wrapper_reward_dtw import PandaFriteEnvWrapperRewardDTW
 
 from json_decoder import JsonDecoder
+import wandb
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--mode', default='train', type=str) # mode = 'train' or 'test' or 'test_real' or 'generate_db'
@@ -314,11 +315,14 @@ def main():
 		# writes mean/min/max_rewards.txt, saves every log_interval episodes, stops after n_episodes
 		callback = EpisodeLoggerCallback(n_envs=ddpg_n_envs, n_episodes=n_episodes, log_interval=ddpg_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log)
 
+		wandb.init(project="multiac6", name=args.config_file, config=json_decoder.config_data)
+
 		# upper bound : the callback stops training after n_episodes (x n_envs) episodes
 		model.learn(total_timesteps=n_episodes * n_steps * ddpg_n_envs, callback=callback, reset_num_timesteps=not ddpg_load)
 
 		save_model(model, model_path)
 		vec_env.close()
+		wandb.finish()
 		print("end mode train !")
 		print("time elapsed = {}".format(datetime.now()-start))
 		file_log.write("end mode train !\n")
