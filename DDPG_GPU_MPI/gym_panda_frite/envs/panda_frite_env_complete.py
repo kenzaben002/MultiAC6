@@ -401,8 +401,8 @@ class PandaFriteEnvComplete(gym.Env):
 	def go_to_cartesian_bullet(self, pos, orien):
 		pos_truncated = self.truncate_array(pos,3)
 		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(pos_truncated, orien)
-		
-		pos_fk = self._ik_dh.forward_K(q_values)
+
+		pos_fk = self.panda_arm.forward_K(q_values)
 		is_inside_box = self.is_inside_pos_space(pos_fk)
 		d =  np.linalg.norm(pos_truncated - pos_fk, axis=-1)
 		
@@ -1309,8 +1309,11 @@ class PandaFriteEnvComplete(gym.Env):
 		new_pos_10  = [pos_10[0]+0.025, pos_10[1]-0.01, pos_10[2]-0.02]
 		pos_11 = p.getLinkState(self.panda_id, 11)[0]
 		new_pos_11  = [pos_11[0]+0.025, pos_11[1]+0.01, pos_11[2]-0.02]"""
-		p.createSoftBodyAnchor(self.frite_id, 6, self.panda_id , 10, [0.025,-0.01,-0.02])
-		p.createSoftBodyAnchor(self.frite_id, 9, self.panda_id , 11, [0.025,0.01,-0.02])
+		# UR5e: finger link indices looked up by name (Panda used hard-coded 10 and 11).
+		# The offsets below were tuned for the Panda finger frames; re-check them visually with the Hand-E.
+		left_finger_idx, right_finger_idx = self.panda_arm._finger_joint_ids
+		p.createSoftBodyAnchor(self.frite_id, 6, self.panda_id , left_finger_idx, [0.025,-0.01,-0.02])
+		p.createSoftBodyAnchor(self.frite_id, 9, self.panda_id , right_finger_idx, [0.025,0.01,-0.02])
 	
 	
 	# ********************************************************************************************************************
@@ -1627,8 +1630,8 @@ class PandaFriteEnvComplete(gym.Env):
 	def go_to_cartesian_ros(self, pos, orien, euler_angle_to_add):
 		pos_truncated = self.truncate_array(pos,3)
 		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(pos_truncated, orien, euler_angle_to_add)
-		
-		pos_fk = self._ik_dh.forward_K(q_values)
+
+		pos_fk = self.panda_arm.forward_K(q_values)
 		is_inside_box = self.is_inside_pos_space(pos_fk)
 		d =  np.linalg.norm(pos_truncated - pos_fk, axis=-1)
 		

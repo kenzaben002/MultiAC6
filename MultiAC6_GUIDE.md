@@ -1,0 +1,724 @@
+# MultiAC6: a guide to the repository
+
+Branch: `sbx-work`. State described: commit `ef6f5c6` ("Add .gitignore"), 2026-12-11, plus the **uncommitted switch of the simulated robot from the Franka Panda to a UR5e with a Robotiq Hand-E gripper** (Annex C).
+
+MultiAC6 trains two reinforcement learning (RL) agents that work together to deform a soft foam tube held by a robot arm. The paper used a Franka Panda; on this branch the simulation now uses a UR5e (Annex C). Agent<sub>o</sub> picks the gripper's starting orientation once. Agent<sub>p</sub> then moves the gripper step by step until four tracked points on the tube match a target shape. The paper is Daniel et al., *Multi Actor-Critic DDPG for Robot Action Space Decomposition*, IEEE RA-L 9(2), 2024.
+
+On `main`, both agents were trained with a hand-written PyTorch DDPG run in parallel over MPI. On this branch they are trained with the DDPG from **sbx** (Stable Baselines Jax). Annex A covers that migration, Annex B explains sbx, and Annex C covers the robot switch.
+
+---
+
+## Contents
+
+1. [Big picture](#1-big-picture)
+2. [Repository map: every file and how they connect](#2-repository-map)
+3. [Getting started](#3-getting-started)
+4. [The simulated scene: URDFs, VTK mesh, anchors](#4-the-simulated-scene)
+5. [RL architecture: environments, observations, actions, rewards](#5-rl-architecture)
+6. [Algorithm and hyperparameter choices](#6-algorithm-and-hyperparameter-choices)
+7. [Config file reference](#7-config-file-reference)
+8. [Run folders in `trains_tests/`](#8-run-folders)
+9. [Known pitfalls](#9-known-pitfalls)
+- [Annex A: from the hand-written DDPG to sbx](#annex-a-from-the-hand-written-ddpg-to-sbx)
+- [Annex B: how sbx works and what it needs](#annex-b-how-sbx-works-and-what-it-needs)
+- [Annex C: switching the simulated robot to the UR5e](#annex-c-switching-the-simulated-robot-to-the-ur5e)
+
+---
+
+## 1. Big picture
+
+```mermaid
+flowchart LR
+    DB[(db.txt<br/>target shapes +<br/>tube/gripper params)] --> ENV
+    subgraph Episode
+      AO[Agent_o<br/>DDPG, 18 → 3<br/>runs once at reset] -->|initial gripper<br/>Euler angles| ENV[PandaFriteEnvComplete<br/>PyBullet: UR5e + soft tube]
+      ENV -->|obs: gripper pos/vel,<br/>4 tracked points, 4 goal points| AP[Agent_p<br/>DDPG, 30 → 3<br/>runs every step]
+      AP -->|Δ position in [-1,1]³| ENV
+    end
+    ENV -->|reward = −max distance<br/>done if < threshold| AP
+```
+
+- **The object** is a 1.03 m foam tube ("frite" is French for pool noodle). It is a PyBullet soft body (Neo-Hookean FEM, 70 nodes, 104 tetrahedra), fixed to a cube at the bottom and held by the gripper at the top.
+- **The task**: four points along the tube must reach four goal positions (12 numbers), each within `distance_threshold`, which is 5 cm or 3 cm.
+- **The decomposition**:
+  - Agent<sub>o</sub> handles orientation: 3 Euler angles, chosen once per episode.
+  - Agent<sub>p</sub> handles position: a 3D gripper displacement, repeated each step.
+  - The baseline it is compared with is a single agent that controls all 6 degrees of freedom (6-DOF). That baseline is `AC6` in the run folders, and `AC3` is the 3-DOF version.
+- **Sim-to-real**: in `test_real` mode the same policy drives the real Panda via ROS. Observations then come from motion capture instead of PyBullet.
+
+---
+
+## 2. Repository map
+
+### 2.1 Top level
+
+| Path | Purpose |
+|---|---|
+| `README.md` | Paper abstract, install, and run commands. The commands still use `mpirun -n 32`, which is the pre-sbx workflow. |
+| `requirements.txt` | Python dependencies. `sbx-rl`, `jax` and `gymnasium` were added on this branch. `torch` and `mpi4py` are still needed by the legacy scripts. |
+| `Images/` | README figures: framework diagram, video cover, demo image. |
+| `Additional_results/Table_I–III.png` | Extra result tables from the paper. |
+| `DDPG_GPU_MPI/` | All the code. **Run every command from this folder**, because paths such as `urdf/plane.urdf` and `./trains_tests/...` are relative to it. |
+
+### 2.2 `DDPG_GPU_MPI/`: entry points and RL code
+
+| File | Role | Uses | Used by |
+|---|---|---|---|
+| `main_json.py` | **Main entry point for Agent<sub>p</sub>** (and for MultiAC6 as a whole). Modes: `train`, `test`, `test_real`, `generate_db`. Builds the env, trains or loads an sbx DDPG, logs results. | `sbx_utils`, `database_frite`, `json_decoder`, `environment`, reward wrappers | you (CLI) |
+| `main_rotation_gripper.py` | **Entry point for Agent<sub>o</sub>**. Modes: `train`, `test`. Its env is pure NumPy with no physics. | `sbx_utils`, `database_frite`, `json_decoder`, `PandaFriteEnvRotationGripper` | you (CLI) |
+| `sbx_utils.py` | **New on this branch.** The glue between the custom envs and sbx: `BulletEnvAdapter`, `EpisodeLoggerCallback`, `make_ddpg`, `load_ddpg`, `save_model`, `predict`, and the OU noise. | `sbx`, `stable_baselines3`, `gymnasium` | both `main_*.py` |
+| `database_frite.py` | `Database_Frite`: loads `db.txt` into a dict keyed by the 18-value parameter tuple, samples random targets, and generates new databases by moving the simulated gripper to random points. | the env (via `set_env`) | mains, envs |
+| `json_decoder.py` | `JsonDecoder`: loads `config.json`. `config_dir_name` (the folder that holds the config) is the base path for **every** other file: db, vtk, weights, logs. | — | everything |
+| `ddpg.py` | **Legacy.** Hand-written PyTorch `DDPGagent` (actor, critic, targets, replay memory, MPI gradient sync). The two main scripts no longer use it. | `models`, `utils`, `mpi4py`, `torch` | `main_box.py`, `main_test_database_json.py` |
+| `models.py` | **Legacy.** PyTorch `Actor` and `Critic`: two hidden layers of 256 units each with ReLU; tanh output for the actor. | `torch` | `ddpg.py` |
+| `utils.py` | **Legacy.** MPI `sync_networks` (broadcast parameters), `sync_grads` (all-reduce gradients), `OUNoise`, `Memory` (a deque replay buffer), `NormalizedEnv` (unused). | `mpi4py`, `torch` | `ddpg.py` |
+| `main_box.py` | **Legacy debug tool.** Tests whether the corners of the pose space are reachable by inverse kinematics (IK). Still imports `DDPGagent` and MPI. | old stack | you |
+| `main_test_database_json.py` | **Legacy.** Tests a trained Agent<sub>p</sub> on a database, with selection and trajectory logs. Not migrated: it still loads `actor.pth` and `critic.pth`. | old stack | you |
+
+### 2.3 `DDPG_GPU_MPI/gym_panda_frite/`: the Gym package
+
+| File | Role |
+|---|---|
+| `__init__.py` | Registers `PandaFriteEnvComplete-v0` and `PandaFriteEnvRotationGripper-v0` with **old `gym`**. `gym.make(name, ...)` resolves through here. |
+| `envs/__init__.py` | Exports the env classes and reward wrappers. |
+| `envs/environment.py` | `Environment`: connects PyBullet (GUI or DIRECT), resets the deformable world, sets gravity and `numSubSteps`. It runs `p.stepSimulation()` in a **background thread**, so physics runs continuously and is not stepped by the RL loop. |
+| `envs/panda_frite_env_complete.py` | **The main environment** (about 1,900 lines). Loads the plane, Panda, cube and tube; anchors the tube; defines spaces; applies actions through IK; waits for the tube to settle; builds observations; hosts the frozen Agent<sub>o</sub> (now an sbx model); contains the full ROS real-robot path. |
+| `envs/panda_frite_env_wrapper_reward_max.py` | Reward = −max over the 4 points of the distance to the goal. Also detects explosions (a point more than 2 m from its goal). **This is the reward used in the paper.** |
+| `envs/panda_frite_env_wrapper_reward_mean.py` | Reward = −mean distance. |
+| `envs/panda_frite_env_wrapper_reward_dtw.py` | Reward = −sum of distances (named "dtw" in the code). |
+| `envs/panda_frite_env_rotation_gripper.py` | Agent<sub>o</sub>'s env. No physics; the reward is the distance between the chosen and desired Euler angles. |
+| `envs/panda_robot.py` | `PandaArm` (name kept; now drives the **UR5e**, see Annex C): loads `urdf/ur5e/ur5e_gripper.urdf`, finds joints and links by name, reads joint limits from the URDF, does IK with PyBullet's `calculateInverseKinematics` and FK with the UR5e DH model (`forward_K`), executes joint targets, reads end-effector pose and velocity. End effector = link `ee_link`. |
+| `envs/ik_dh.py` | `IK_DH`: Panda-only. Builds symbolic forward kinematics and the Jacobian from Franka's **Craig DH parameters** with SymPy and solves IK incrementally. Since the UR5e switch it is still constructed by the env at start-up but **no longer used**. |
+| `envs/debug_gui.py` | Draws text, lines, crosses and boxes in the PyBullet GUI. |
+| `envs/urdf/` | Robot and scene models (section 4). |
+| `envs/vtk/frite.vtk` | Default tetrahedral mesh of the tube. `vtk/meshes/parallelepiped_cell_size_*.vtk` are alternative meshes of a block-shaped object. |
+
+### 2.4 How the files connect at runtime
+
+```mermaid
+flowchart TD
+    CLI["python main_json.py --mode train --config_file .../config.json"] --> JD[JsonDecoder]
+    JD --> MJ[main_json.main]
+    MJ -->|train| VE["DummyVecEnv / SubprocVecEnv<br/>(n_envs copies)"]
+    VE --> AD[sbx_utils.BulletEnvAdapter]
+    AD --> RW[RewardMax / Mean / DTW wrapper]
+    RW --> PE[PandaFriteEnvComplete]
+    PE --> ENVPB[environment.Environment<br/>PyBullet + stepping thread]
+    PE --> PA["panda_robot.PandaArm (UR5e)<br/>PyBullet IK + DH forward_K"]
+    PE -.->|built, unused| IK[ik_dh.IK_DH]
+    PE --> DBF[database_frite.Database_Frite] --> DBT[(db.txt)]
+    PE -->|orientation index = 2| AO["sbx DDPG.load<br/>env_rotation_gripper/model.zip"]
+    PE --> VTK[(frite.vtk)]
+    PE --> URDF[(urdf/*.urdf)]
+    MJ --> SBX["sbx DDPG<br/>(make_ddpg / load_ddpg)"]
+    SBX --> CB[EpisodeLoggerCallback] --> OUT[(mean/min/max_rewards.txt<br/>log_main_json.txt<br/>env_panda/model.zip)]
+```
+
+Agent<sub>o</sub> training (`main_rotation_gripper.py`) follows the same pattern with `PandaFriteEnvRotationGripper` and no PyBullet. Its output is `env_rotation_gripper/model.zip`.
+
+---
+
+## 3. Getting started
+
+### 3.1 Install
+
+The original setup is Ubuntu 20.04 with Python 3, plus ROS Noetic for the real robot. JAX with GPU needs Linux or WSL2; on native Windows, JAX runs on CPU only.
+
+```bash
+virtualenv ve_rl --python=python3
+source ve_rl/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+# GPU JAX (Linux, CUDA 12):
+pip install -U "jax[cuda12]"
+```
+
+Check the install:
+
+```bash
+python -c "import sbx, jax; print(sbx.__version__, jax.devices())"
+```
+
+### 3.2 The run-folder convention
+
+Every run is one folder containing `config.json`. The code reads and writes everything relative to that folder:
+
+```
+<run_folder>/
+├── config.json              # all parameters (section 7)
+├── db.txt                   # target deformations (train / test)
+├── frite.vtk                # tube mesh
+├── db_selected_save.txt     # targets for test_real only
+├── env_rotation_gripper/
+│   └── model.zip            # Agent_o (sbx). Old runs hold actor.pth + critic.pth
+├── env_panda/
+│   └── model.zip            # Agent_p (sbx). Old runs hold actor.pth + critic.pth
+└── (written) log_main_json.txt, log_env_rank<N>.txt, mean/min/max_rewards.txt, generate_db.txt
+```
+
+### 3.3 Typical workflow (sbx branch)
+
+```bash
+cd DDPG_GPU_MPI
+
+# 0) (optional) generate a database of reachable target shapes
+python main_json.py --mode generate_db --config_file ./trains_tests/simulation/generate_db/with_orientation/small/config.json
+#    -> writes generate_db.txt; copy it into a run folder as db.txt
+
+# 1) train Agent_o (fast, no physics)
+python main_rotation_gripper.py --mode train --config_file ./trains_tests/simulation/train/Agent_o/config.json
+#    -> trains_tests/simulation/train/Agent_o/env_rotation_gripper/model.zip
+
+# 2) copy Agent_o into the Agent_p folder (needed only if orientation index = 2)
+mkdir -p ./trains_tests/simulation/train/Agent_p/reward_max/env_rotation_gripper
+cp ./trains_tests/simulation/train/Agent_o/env_rotation_gripper/model.zip \
+   ./trains_tests/simulation/train/Agent_p/reward_max/env_rotation_gripper/
+
+# 3) train Agent_p (slow: soft-body physics). Parallel envs set by "ddpg": {"n_envs": N}
+python main_json.py --mode train --config_file ./trains_tests/simulation/train/Agent_p/reward_max/config.json
+
+# 4) copy both model.zip files into a test folder, then test in simulation
+python main_json.py --mode test --config_file ./trains_tests/simulation/test/MultiAC6/small_0_05/config.json --gui true
+
+# 5) real robot (ROS Noetic + panda_controllers; uncomment the ROS imports first, see section 9)
+python main_json.py --mode test_real --config_file ./trains_tests/real/MultiAC6/config.json --gui true
+```
+
+**Important:** the weights shipped in `trains_tests/` are PyTorch `actor.pth` and `critic.pth` files. The sbx code loads `model.zip` and **cannot read them**. To reproduce the paper's numbers with the shipped weights, use `main` (or a conversion script, which is not written yet). On this branch you have to retrain first. See Annex A.5.
+
+### 3.4 What test mode prints
+
+For each episode, test mode prints the initial error, each action, and the distance error at each step. At the end it prints `nb dones` (successes out of `n_episodes`), mean, sum, std, min and max of the final error, and the initial error statistics. The same text goes to `log_main_json.txt`.
+
+---
+
+## 4. The simulated scene
+
+`reset_env_bullet()` loads these objects into a deformable PyBullet world, in this order:
+
+| Object | File | Placement | Notes |
+|---|---|---|---|
+| Ground | `urdf/plane.urdf` (+ `plane100.obj`, `plane.mtl`, `checker_blue.png`) | z = −0.85 m, fixed | Visual mesh only; lateral friction 1. |
+| UR5e arm + Hand-E | `urdf/ur5e/ur5e_gripper.urdf` (+ `meshes/ur5e/{visual,collision}/*`, `meshes/hande/*`) | origin, fixed base | 6 revolute joints (±2π, elbow ±π) and 2 prismatic finger joints (0–0.025 m). Initial joints are solved so the end effector starts exactly where the Panda's did (Annex C.3). |
+| *(previous)* Panda arm | `urdf/franka_panda/panda.urdf` | not loaded | Kept in the repo. Annex C.6 explains how to switch back. |
+| Pedestal cube | `urdf/my_cube.urdf` (+ `meshes/cube.obj`) | under the gripper, from the floor up | Box 0.1 × 0.1 × 0.365 m, lateral friction 10, fixed. Holds the bottom of the tube. |
+| Foam tube | `<run>/frite.vtk` | on top of the cube, rotated 45° about z | Loaded with `p.loadSoftBody`: mass 0.2 kg, Neo-Hookean, self-collision on, friction 0.5. |
+
+### 4.1 Why each model is there
+
+- **`ur5e_gripper.urdf`** gives PyBullet the arm's kinematic chain, joint limits, and the links used for anchors: `ee_link` (the point between the Hand-E fingers, 0.1365 m beyond the flange) is the end effector, and `hande_left_finger` / `hande_right_finger` are the fingers. Their indices are looked up by name at load time. IK is done by PyBullet; the action-validity check uses the analytic UR5e DH model (`PandaArm.forward_K`). With the Panda, link 9 was the end effector, links 10 and 11 the fingers, and IK used `IK_DH` (Craig DH, `d7` = 0.2104 m).
+- **`my_cube.urdf`** is a rigid, fixed pedestal. The tube's bottom nodes (0, 2, 3, 4, 5) are pinned to it with `createSoftBodyAnchor`.
+- **`plane.urdf`** is visual context and a floor.
+- **`frite.vtk`** is a Gmsh tetrahedral cylinder: radius 3.5 cm, height 1.03 m, 70 points, 104 cells. Node 0 is the bottom centre and node 1 the top centre. The top nodes are anchored to the gripper: node 1 to the end effector, node 6 to the left finger, node 9 to the right finger. The finger anchor offsets were tuned for the Panda's finger frames (Annex C.5).
+
+### 4.2 Material model
+
+`E` (MPa) and `NU` come from config or db and are converted to Lamé parameters:
+λ = E·ν / ((1+ν)(1−2ν)), μ = E / (2(1+ν)), with E scaled ×10⁶. The default is E = 2.5, NU = 0.3. Code comments mention a white tube at E ≈ 0.1 MPa and a black one at E ≈ 35–40 MPa.
+
+### 4.3 The four tracked points
+
+`id_frite_to_follow = [[31,15],[13,10],[18,14],[28,53]]` lists pairs of front-surface nodes, from bottom to top. For each pair the env:
+
+1. averages the two nodes;
+2. computes a surface normal from the matching `under_id_frite_to_follow` pair;
+3. shifts the average 7 mm along that normal (half the thickness of a mocap marker).
+
+This places each simulated point where the real motion-capture marker sits, which is one of the sim-to-real choices. The 4 resulting points (12 numbers) form both the state of the tube and the goal format.
+
+### 4.4 Physics timing
+
+- `Environment` steps PyBullet in a background thread (`time_step_sleep` = 1 ms between calls, `numSubSteps` = `n_substeps` = 15).
+- After each action, `wait_until_frite_deform_ended()` polls the tracked nodes until they move less than 0.1 mm between polls, with a 60 s cap.
+- So **one RL step = one quasi-static move**: move the gripper, then wait for the tube to settle. The policy never sees transient dynamics, which also matches how the real robot is driven.
+
+---
+
+## 5. RL architecture
+
+### 5.1 Environment API (custom, pre-Gymnasium)
+
+The envs do not use `reset()` and `step()`. They expose:
+
+| Method | Returns | Meaning |
+|---|---|---|
+| `reset_env_bullet()` | — | Reload the whole PyBullet world. Slow; done every training episode and after an explosion. |
+| `reset_bullet()` | `obs` (Agent<sub>o</sub> env) or `(obs, initial_error)` (reward wrappers) | Sample a target from the db, apply its tube parameters, set the initial gripper orientation, return the first observation. |
+| `step_bullet(action, rank, episode, step)` | `obs, reward, done, info` (old 4-tuple) | Apply the action, wait for the tube to settle, compute the reward in the wrapper. `info` holds `distance_error`, `is_success` and `exploded`. |
+| `reset_ros()`, `step_ros()` | same | Real-robot equivalents. |
+
+`BulletEnvAdapter` (Annex B) translates this API to Gymnasium for sbx.
+
+### 5.2 Agent<sub>p</sub>: the position agent (`PandaFriteEnvComplete` + reward wrapper)
+
+**Action** (`action_space.index`):
+
+| index | dim | Meaning |
+|---|---|---|
+| 0 = `3d` | 3 | Δx, Δy, Δz ∈ [−1, 1]. New position = current + action × `max_vel` (1) × `dt`, clipped to `pos_space`. Orientation is kept. |
+| 1 = `6d` | 6 | Same, plus Δ Euler angles × `dt`, clipped to ±0.5 rad around the initial orientation [−π, 0, 0]. |
+
+`dt = time_step × n_substeps × dt_factor × factor_dt_factor` = 0.003 × 15 × 1 × 1 = **0.045**. So one step moves the gripper at most 4.5 cm per axis (and 0.045 rad per axis in 6D). Small steps keep the IK reliable and the tube quasi-static.
+
+An action is executed only if all three checks pass; otherwise it is skipped and the skip is logged in `log_env_rank*.txt`:
+1. the IK solution is within joint limits;
+2. its FK position (`PandaArm.forward_K`, UR5e DH model) is inside `pos_space`;
+3. it lands within 1 cm of the requested position.
+
+**Observation** (`get_obs_bullet`):
+
+| Block | 3D (30 values) | 6D (36 values) |
+|---|---|---|
+| gripper position (x, y, z) | 0–2 | 0–2 |
+| gripper orientation (Euler) | — | 3–5 |
+| gripper linear velocity | 3–5 | 6–8 |
+| gripper angular velocity | — | 9–11 |
+| current position of the 4 tracked points | 6–17 | 12–23 |
+| goal position of the 4 points | 18–29 | 24–35 |
+| (optional) E, NU | +2 if `add_frite_parameters` | +2 |
+
+`pos_of_mesh_in_obs` (6 or 12) is where the wrappers find the tracked points. The observation is **goal-conditioned**: the target is part of the state, so one policy handles every target in the database.
+
+**Reward** (`reward_index`, computed in the wrapper):
+
+| index | Wrapper | Reward | Success test (`done`) |
+|---|---|---|---|
+| 0 | Mean | −(1/4) Σ dᵢ | mean < threshold |
+| 1 | **Max** (paper) | −maxᵢ dᵢ | **every** point < threshold |
+| 2 | DTW | −Σ dᵢ | sum < threshold |
+
+Here dᵢ is the Euclidean distance between tracked point i and its goal. The reward is dense and always ≤ 0. The max reward targets the worst point, so the agent cannot trade a large error at one point for small errors at the others. The `MultiAC6Star/reward_*` test folders compare the three.
+
+**Explosion guard**: if any dᵢ > 2 m, the soft-body simulation has blown up. The wrapper then sets `info['exploded'] = True`, and the episode is discarded and the world reloaded (Annex A.3).
+
+**Targets**: each reset samples a random (parameter set, deformation) pair from `db.txt` using the env's seeded `np_random`. The parameter set also resets `pos_space` and `goal_space`, the tube's E/NU, `dt`, and the desired initial orientation.
+
+### 5.3 Agent<sub>o</sub>: the orientation agent (`PandaFriteEnvRotationGripper`)
+
+| | |
+|---|---|
+| Observation (18) | current angles to add (3) + goal points (12) + desired angles from the db (3) |
+| Action (3) | Euler angles to add ∈ [−1, 1] rad (`dt` = 1 here, so the action is the angle) |
+| Reward | −‖action·dt − desired‖ |
+| Done | distance < threshold (0.0175, 0.0349 or 0.0524 rad, i.e. 1°, 2°, 3°) |
+| Physics | none. Very fast, so 100 steps per episode × 60 episodes is cheap. |
+
+**How MultiAC6 uses it**: when `orientation_gripper.index = 2` (`from_agent`), `PandaFriteEnvComplete` loads Agent<sub>o</sub> as a **frozen** sbx model. At every reset it calls `predict([0,0,0] + goal + desired)` and rotates the gripper by the result **before** Agent<sub>p</sub> starts. The other options are `0 = from_initial` (no rotation, as in AC3/AC6) and `1 = from_db` (the database's ground-truth rotation; used in the Agent<sub>p</sub> training configs and in `MultiAC6Star`).
+
+> **Note on Agent<sub>o</sub>'s input.** As coded, the desired angles are both part of the observation (indices 15–17) and the reward target. The agent can therefore score well by copying them. Check that this matches the paper's intent. If Agent<sub>o</sub> should infer the orientation from the goal shape alone, those 3 inputs would have to be removed.
+
+### 5.4 Episode lifecycle in training (Agent<sub>p</sub>)
+
+```mermaid
+sequenceDiagram
+    participant SBX as sbx DDPG
+    participant AD as BulletEnvAdapter
+    participant W as Reward wrapper
+    participant E as PandaFriteEnvComplete
+    SBX->>AD: reset()
+    AD->>E: reset_env_bullet() (reload world)
+    AD->>W: reset_bullet()
+    W->>E: sample target, set params, Agent_o orientation
+    W-->>AD: obs, initial_error
+    loop until done / n_steps / exploded
+      SBX->>AD: step(actor(obs) + OU noise)
+      AD->>W: step_bullet(a)
+      W->>E: IK move, wait for the tube to settle
+      W-->>AD: obs, −max d, done, info
+      AD-->>SBX: obs, r, terminated, truncated, info
+      SBX->>SBX: store transition, 1 gradient step
+    end
+```
+
+---
+
+## 6. Algorithm and hyperparameter choices
+
+### 6.1 Why DDPG
+
+- **Continuous actions** (gripper displacements) rule out DQN-style methods. DDPG was the standard deterministic actor-critic for continuous control when this work started.
+- **Off-policy with a replay buffer**: every soft-body step costs seconds, because the code waits for the tube to settle. Reusing each transition many times is essential, so on-policy methods such as PPO would need far more samples.
+- **Deterministic policy**: at test time, and on the real robot, the actor gives one repeatable action per state, with no sampling.
+- **Multi actor-critic** (the paper's contribution): splitting orientation from position gives each agent a smaller action space. The paper reports a 66% higher success rate than the single 6-DOF agent.
+
+TD3 or SAC (both available in sbx) would be natural next steps, with twin critics and less Q overestimation. Section B.6 shows the one-line change.
+
+### 6.2 DDPG update, as implemented
+
+Critic: minimise (Q(s,a) − y)², with y = r + γ(1 − done) Q′(s′, μ′(s′)).
+Actor: maximise Q(s, μ(s)).
+Targets: θ′ ← τθ + (1 − τ)θ′ after every update.
+
+### 6.3 Hyperparameters (identical in the old and the sbx code)
+
+| Parameter | Value | Where set | Why this value |
+|---|---|---|---|
+| Hidden layers | 2 × 256, ReLU | `models.py` / `net_arch=[256,256]` | Standard DDPG/TD3 size; enough for a 30-dim input and a smooth mapping. |
+| Actor output | tanh → [−1, 1] | both | Matches `action_space`; the env scales by `dt`. |
+| Actor learning rate | 1e-4 | `ddpg.py` / `learning_rate` | Lillicrap et al. 2015 default; a slower actor keeps policy updates stable while the critic learns. |
+| Critic learning rate | 1e-3 | `ddpg.py` / `qf_learning_rate` | Lillicrap default; the critic must track a moving target faster than the actor moves. |
+| γ (discount) | 0.99 | both | Horizon of about 100 steps, long enough for multi-step shaping in a 300-step episode. |
+| τ (soft update) | 0.01 | both | 10× Lillicrap's 0.001, so targets follow faster. Chosen because the data budget per run is small. |
+| Replay size | 50,000 | `config.json` `max_memory_size` | About 170 episodes of 300 steps; holds recent data without stale early transitions. |
+| Batch | 128 | `config.json` `batch_size` | Common choice; on the old code it was per MPI rank (Annex A.4). |
+| Learning starts | after `batch_size` transitions | `ddpg.py` check / `learning_starts` | Update as soon as one batch exists. |
+| Exploration | Ornstein–Uhlenbeck, μ = 0, θ = 0.15, σ = 0.3, no decay | `utils.OUNoise` / `make_action_noise` | Temporally correlated noise gives smooth exploratory gripper paths; σ = 0.3 is 30% of the action range. |
+| Gradient steps per env step | 1 | old loop / `train_freq=1, gradient_steps=1` | One update per transition. |
+| Episodes × steps (train) | Agent<sub>p</sub>: 100 × 300; Agent<sub>o</sub>: 60 × 100 | `env_train` | Limited by simulation cost; the old code ran 32 MPI ranks in parallel. |
+| Steps (test) | 30 in simulation, 8 on the real robot | `env_test.n_steps` | Few steps on the real robot for safety and time. |
+| Success threshold | 0.05 or 0.03 m (Agent<sub>p</sub>); 1–3° (Agent<sub>o</sub>) | `distance_threshold` | Test folders are named for it (`small_0_05` means small workspace, 5 cm). |
+| Seed | 9527 (+ rank) | `random_seed` | Reproducibility. |
+
+Not used: observation or reward normalisation, batch norm, prioritised replay, or HER. Observations are raw metres and m/s.
+
+---
+
+## 7. Config file reference
+
+Paths are written as `section.key`.
+
+| Key | Meaning |
+|---|---|
+| `env.pybullet_parameters.time_step`, `n_substeps`, `time_step_sleep` | Physics timing (sets `dt`). |
+| `env.frite_parameters.E`, `NU` | Default tube material (the db overrides it at each reset). |
+| `env.frite_parameters.id_frite_to_follow`, `under_id_frite_to_follow` | Mesh node pairs for the 4 tracked points and their normals. |
+| `env.panda_parameters.orientation_gripper.index` | 0 from_initial, 1 from_db, **2 from_agent (MultiAC6)**. |
+| `env.rotation_gripper_parameters` | Agent<sub>o</sub>'s env name, plus `num_states` and `num_actions`. Only the legacy loader used the last two. |
+| `env.reward_parameters.reward_index`, `distance_threshold` | 0 mean, **1 max**, 2 dtw; success threshold. |
+| `env.is_ros_version` | `true` = real robot (ROS) path; `false` = PyBullet. |
+| `env.do_reset_env` | In test: reload the world at each episode. |
+| `env.is_graphic_mode` | Draw the graphic boxes and run a thread that updates the tracked-point crosses. |
+| `env.random_seed` | Seed. |
+| `all_spaces.action_space.index` | 0 = 3D, 1 = 6D. |
+| `all_spaces.goal_space`, `pose_space` (+ `_graphic`) | Workspace boxes (`x_up`, `x_down`, ... relative to the initial gripper position). The db's per-family boxes override them. |
+| `all_spaces.observation_space.add_frite_parameters` | Append E and NU to the observation. |
+| `env_train.n_episodes`, `n_steps` | Training budget. |
+| `env_test.*` | Episodes, steps, GUI sleeps, `do_episode_hit_return`, `real.publish_init_pos_mesh`. |
+| `ddpg.batch_size`, `max_memory_size`, `log_interval`, `load` | Used by sbx. `load: true` resumes from `model.zip`. |
+| `ddpg.n_envs` | **New, optional (default 1).** Number of parallel simulations; replaces MPI ranks. |
+| `ddpg.gradient_steps` | **New, optional (default 1).** Gradient updates per env step. |
+| `ddpg.cuda` | **Ignored by sbx.** JAX picks the GPU if `jax[cuda]` is installed. |
+| `database.name` | Usually `db.txt`. |
+| `database.frite_parameters.parameters_array` | Families of deformations for `generate_db` (material, initial rotation, boxes, `nb_random_goal`). |
+| `log.name` | Main log file name. |
+
+### 7.1 `db.txt` format
+
+For each family:
+- **1 header line of 18 floats**: E, NU, time_step, factor_dt_factor, x_rot, y_rot, z_rot, the goal box (x_up, x_down, y_up, y_down, z_down), the pose box (same 5), nb_random_goal.
+- Then **4 lines of 9 floats for each deformation**, one line per tracked point: mean point (3), normal-shifted point (3) which is the goal, and gripper position (3).
+
+`generate_db` builds these by moving the simulated gripper to random points inside the goal box and recording the shape. Every target is therefore **reachable by construction**.
+
+`db_selected_save.txt` (real mode) holds pairs of lines: 18 parameters, then 12 goal coordinates.
+
+---
+
+## 8. Run folders
+
+`DDPG_GPU_MPI/trains_tests/` holds the paper's experiments. Every folder is a self-contained run (config, db, mesh, weights, logs). All shipped weights are PyTorch `.pth` files.
+
+| Folder | What it is |
+|---|---|
+| `simulation/generate_db/{with,without}_orientation/{small,medium,large}` | Database generation configs and their output `generate_db.txt`, for 3 workspace sizes, with and without initial gripper rotation. |
+| `simulation/train/Agent_o` | Agent<sub>o</sub> training (60 × 100, threshold 0.0524 rad). |
+| `simulation/train/Agent_p/reward_{max,mean,dtw}` | Agent<sub>p</sub> training with each reward (3D, orientation from_db). |
+| `simulation/train/AC3`, `AC6` | Single-agent baselines, 3-DOF and 6-DOF, no initial rotation. |
+| `simulation/test/MultiAC6/{small,medium,large}_{0_03,0_05}` | MultiAC6 test (Agent<sub>o</sub> + Agent<sub>p</sub>), by workspace size and threshold (3 or 5 cm). |
+| `simulation/test/MultiAC6Star/reward_*/…` | Agent<sub>p</sub> with the **ground-truth** orientation from the db instead of Agent<sub>o</sub>; compares the 3 rewards. |
+| `simulation/test/AC3`, `AC6` | Baseline tests. |
+| `simulation/test/Agent_o/{size}_{threshold}_{steps}` | Agent<sub>o</sub> alone: thresholds 1°, 2°, 3°; 1 or 3 test steps. |
+| `real/MultiAC6`, `MultiAC6Star`, `AC3`, `AC6` | Real-robot runs (`is_ros_version: true`, 8 steps). |
+| `real/M_1_0_8`, `M_1_1_2`, `M_2` … `M_5` | Real-robot runs whose configs and mesh are identical to `real/MultiAC6`. The names probably encode the generalisation tests (other tube materials or lengths: 0.8 m, 1.2 m); the difference lives in the target files and the physical object. These folders add `db_selected_trajectory.txt` and `log_test_db_selected.txt`. |
+| `real/db_trajectory.txt` | Shared trajectory file for the real tests. |
+
+---
+
+## 9. Known pitfalls
+
+1. **`--gui` is `type=bool`.** Any non-empty string is `True`, including `--gui false`. To disable the GUI, leave the flag out.
+2. **ROS imports are commented out** (the `"""` block at the top of `panda_frite_env_complete.py`). `test_real` and any config with `is_ros_version: true` fail with `NameError: rospy` until you uncomment them in a ROS environment.
+3. **Old weights do not load.** sbx expects `env_panda/model.zip` and `env_rotation_gripper/model.zip`. Any config with orientation index 2 fails at env construction if Agent<sub>o</sub>'s `model.zip` is missing.
+4. **`main_box.py` and `main_test_database_json.py` are not migrated.** They still need `torch`, `mpi4py` and `.pth` files.
+5. **Start-up is slow** (SymPy IK set-up, then JAX JIT compilation on the first update). This is normal. With the UR5e, the SymPy `IK_DH` set-up is no longer needed; removing `create_IK_DH()` from the env would save that time.
+6. **Run from `DDPG_GPU_MPI/`**: the URDF search path is set from `environment.py`, but configs and logs use relative paths.
+7. **With `n_envs` > 1**, each subprocess builds its own PyBullet, IK and (if index = 2) its own Agent<sub>o</sub> JAX model. Watch RAM and GPU memory; preallocation is disabled for that reason (Annex B.4).
+8. **The ROS / real-robot path is still Panda-only.** It publishes in `panda_link0` and reads the Panda's joint states. Do not use `is_ros_version: true` with the UR5e simulation (Annex C.5).
+9. **Weights trained with the Panda** were trained on different arm dynamics. Retrain Agent<sub>p</sub> before comparing UR5e results with the paper (Annex C.4).
+
+---
+
+# Annex A: from the hand-written DDPG to sbx
+
+### A.1 What the old stack was
+
+```mermaid
+flowchart LR
+  subgraph "mpirun -n 32 (32 identical processes)"
+    R0[rank 0<br/>env + DDPGagent + Memory] --- R1[rank 1<br/>env + DDPGagent + Memory] --- RN[… rank 31]
+  end
+  R0 & R1 & RN -->|Allreduce SUM of gradients<br/>every update| SYNC((same weights<br/>on all ranks))
+```
+
+- `ddpg.DDPGagent` held the actor, critic, two target copies, two Adam optimisers and a deque replay buffer (`utils.Memory`).
+- At start, `sync_networks` broadcast rank 0's weights so all ranks were identical.
+- Every rank ran its own PyBullet env and its **own** replay buffer. For each env step it did one update, and before each optimiser step `sync_grads` **summed** the gradients over the 32 ranks with MPI `Allreduce`. Weights therefore stayed identical: in effect, data-parallel SGD with an effective batch of 32 × 128.
+- The training loop in `main_*.py` was hand-written:
+  1. reset the world;
+  2. at each step, `get_action` + OU noise → `step_bullet` → `memory.push` → `update`;
+  3. average episode rewards across ranks with `allreduce`;
+  4. rank 0 logs and saves `actor.pth` and `critic.pth` every `log_interval` episodes.
+- The critic's last layer had `output_size = num_actions` (3 outputs instead of 1), a quirk of the original code. The MSE was taken against a broadcast target, so it behaved like 3 critics trained identically.
+
+### A.2 What changed, file by file
+
+| File | Before | After |
+|---|---|---|
+| `requirements.txt` | torch, mpi4py, gym… | + `sbx-rl`, `jax`, `gymnasium` (torch and mpi4py kept for legacy scripts) |
+| `sbx_utils.py` | — | **New.** Adapter, callback, model factory, load, save, predict (B.3) |
+| `main_json.py` | MPI rank, `DDPGagent`, `OUNoise`, hand loop, MPI allreduce logging, `agent.save()` | `build_env` / `make_train_env` factories; `DummyVecEnv` or `SubprocVecEnv` of `BulletEnvAdapter`; `make_ddpg` / `load_ddpg`; `model.learn(callback=EpisodeLoggerCallback)`; `predict(model, state)` in test and test_real; JAX env var set before imports |
+| `main_rotation_gripper.py` | same pattern, MPI | `DummyVecEnv` of adapters (no physics, so one process is enough); same sbx calls |
+| `panda_frite_env_complete.py` | `from ddpg import DDPGagent`; Agent<sub>o</sub> always created and loaded from `.pth` | `from sbx import DDPG`; Agent<sub>o</sub> loaded with `DDPG.load(env_rotation_gripper/model.zip)` **only if** orientation index = 2; new `predict_gripper_orientation()` used in both the bullet and ROS reset paths |
+| `ddpg.py`, `models.py`, `utils.py` | used | untouched, now legacy |
+
+### A.3 Mapping the old loop to sbx
+
+| Old hand-written piece | sbx / SB3 equivalent | Notes |
+|---|---|---|
+| `mpirun -n 32`, one env per rank | `SubprocVecEnv` with `n_envs` workers (`DummyVecEnv` if 1) | PyBullet uses one global client per process, so parallel sims need separate processes. `start_method="spawn"` gives each worker a clean interpreter, which is safe with JAX and threads. |
+| `DDPGagent(...)` | `sbx.DDPG("MlpPolicy", vec_env, ...)` in `make_ddpg` | Same hyperparameters (6.3). |
+| `utils.Memory` (deque, per rank) | SB3 `ReplayBuffer` (NumPy ring buffer, **one shared** buffer for all envs) | `buffer_size = max_memory_size`. |
+| `OUNoise` + `noise.reset()` per episode | `OrnsteinUhlenbeckActionNoise(σ=0.3, θ=0.15, dt=1)`, wrapped in `VectorizedActionNoise` for n_envs > 1 | SB3 resets each env's noise when that env's episode ends. Noisy actions are clipped to [−1, 1], as before. |
+| `if len(memory) > batch_size: agent.update(batch_size)` | `learning_starts=batch_size`, `train_freq=1`, `gradient_steps=1` | |
+| `agent.update` (critic MSE, actor −Q, soft targets) | sbx's JIT-compiled TD3 update with `policy_delay=1`, no target smoothing, 1 critic (= DDPG) | Same maths; one Q output instead of the old 3. |
+| `sync_grads` (MPI Allreduce) | none needed | A single learner owns the weights. The workers only step physics. |
+| `get_action` (eval, no noise) | `model.predict(obs, deterministic=True)` (`sbx_utils.predict`) | |
+| `env.reset_env_bullet()` at each episode | `BulletEnvAdapter(reset_env_each_episode=True)` | |
+| Exploded: `break`, drop the transition, reuse the previous episode reward, reload the world | Adapter: `truncated=True`, obs and reward replaced by the last valid ones, world reloaded at the next reset. Callback: an exploded episode logs the env's previous episode reward. | One difference: a placeholder transition (s, a, r_prev, s) **is** stored, where the old code stored nothing. It is rare, but see A.6. |
+| MPI `allreduce` mean/min/max reward over ranks, rank-0 logging | `EpisodeLoggerCallback`: collects `n_envs` finished episodes, then writes one line to `mean_rewards.txt`, `min_rewards.txt`, `max_rewards.txt` and the log | Same file formats, so old plotting scripts still work. |
+| `agent.save()` every `log_interval` → `actor.pth`, `critic.pth` | `model.save(<run>/env_panda/model)` → `model.zip` | Contains actor, critic, targets, optimiser states and hyperparameters. The replay buffer is **not** included. |
+| `for episode in range(n_episodes)` | `model.learn(total_timesteps = n_episodes × n_steps × n_envs)` as an upper bound; the callback returns `False` after `n_episodes` logged rounds | |
+| `torch.manual_seed(seed + rank)` | `DDPG(seed=seed)` seeds JAX, NumPy and the VecEnv (each env gets seed + index) | |
+| `ddpg.cuda` | JAX device selection (automatic) | |
+
+### A.4 Behavioural differences to keep in mind
+
+These come from the switch itself. Check them before comparing new results with the paper.
+
+1. **Episodes now end on success.** The old loop never broke on `done` during training: it pushed `done` into memory and kept stepping for the full 300 steps. The adapter sets `terminated=True` and the episode ends, followed by a full world reload. Consequences:
+   - "Episode" counts are no longer comparable, and training sees fewer transitions near the goal (no data about holding the shape).
+   - To restore the old behaviour, return `terminated=False` while still passing `done` to the buffer. That would need a custom flag, because Gymnasium ties the two together.
+2. **Update-to-data ratio and effective batch.**
+   - Old: for each step of all 32 ranks, there was 1 synchronised update with gradients summed over 32 × 128 samples.
+   - New: for each vec-env step (n_envs transitions), there is 1 update on 128 samples from the shared buffer.
+   - With n_envs = 32, the new code does **32× fewer gradient samples per transition**. To compensate, raise `gradient_steps` (for example to `n_envs`) or `batch_size`. Because Adam normalises the gradient scale, the old SUM behaved roughly like a mean, so it is the sample count that differs, not the learning rate.
+3. **One shared replay buffer** instead of 32 private buffers of 50k each. Total memory is now 50k transitions instead of 1.6M. Consider raising `max_memory_size` when n_envs is large.
+4. **Truncation is handled correctly.** SB3 bootstraps from the final observation at a time-limit cut (`truncated`), and only `terminated` zeroes the future value. The old code gave the same result by never setting `done` at the step limit.
+5. **One critic output** instead of 3 identical ones. This should not matter for learning.
+6. **Learning starts** after `batch_size` transitions in the shared buffer (old: per rank).
+
+### A.5 Reusing the shipped `.pth` weights
+
+The sbx code cannot read them directly. There are two options:
+- **Retrain** (the intended path on this branch).
+- **Convert**: load `actor.pth` with `models.Actor`, then copy each `linear{1,2,3}.weight.T` and `.bias` into the matching Dense kernels and biases of the sbx actor (`model.policy.actor_state.params`), and do the same for the critic. The old critic's last layer has 3 outputs, so keep one row. Then `model.save(...)`. This script does not exist yet.
+
+### A.6 Status of the migration (WIP)
+
+- Done: Agent<sub>p</sub> train, test and test_real; Agent<sub>o</sub> train and test; frozen Agent<sub>o</sub> inside the env; parallel envs; logging files compatible with the old format.
+- Not done: `main_test_database_json.py`, `main_box.py`, the `.pth` → `.zip` conversion, the README commands, and checkpoints of the replay buffer for resuming (`model.save_replay_buffer` exists in SB3 if needed).
+- Worth deciding: early termination (A.4.1); `gradient_steps` versus `n_envs` (A.4.2); exploded-step handling (skip storing it entirely, for example by raising and catching in a custom VecEnv, if you want the exact old behaviour).
+
+---
+
+# Annex B: how sbx works and what it needs
+
+### B.1 What sbx is
+
+**sbx** (Stable Baselines Jax, `pip install sbx-rl`) re-implements several Stable-Baselines3 algorithms (SAC, TD3, DDPG, TQC, DroQ/CrossQ, PPO, DQN) with **JAX + Flax + Optax** instead of PyTorch. It keeps SB3's whole outer framework:
+
+| Layer | Comes from | Role here |
+|---|---|---|
+| `learn()` loop, `collect_rollouts`, `train_freq` logic | SB3 `OffPolicyAlgorithm` (sbx subclasses it) | Steps the VecEnv, adds noise, fills the buffer, calls `train()` |
+| `ReplayBuffer` | SB3 (NumPy) | Stores transitions, samples batches |
+| `VecEnv` (`DummyVecEnv`, `SubprocVecEnv`) | SB3 | Runs `n_envs` envs, auto-resets finished ones |
+| Action noise | SB3 `common.noise` | OU noise |
+| Callbacks | SB3 `BaseCallback` | `EpisodeLoggerCallback` |
+| Save and load (`.zip`) | SB3 base class + sbx param serialisation | `model.zip` |
+| **Networks and the gradient update** | **sbx (Flax modules, `jax.jit` train step)** | Actor and critic MLPs; the critic, actor and target updates are compiled into one XLA program |
+
+So sbx = SB3's plumbing + a JAX learner. The JIT-compiled update is typically several times faster than SB3's PyTorch update. Here the bottleneck is the soft-body simulation, so the main gains are cleaner code, built-in parallel envs, and a maintained implementation, rather than raw speed.
+
+### B.2 sbx's DDPG specifically
+
+In sbx, `DDPG` is a thin subclass of `TD3` with the TD3 extras turned off:
+
+| TD3 feature | DDPG setting |
+|---|---|
+| Twin critics (`n_critics=2`) | 1 critic |
+| Delayed actor updates (`policy_delay=2`) | `policy_delay=1` (update the actor every step) |
+| Target policy smoothing noise | 0 |
+
+Its constructor accepts `learning_rate` (actor), `qf_learning_rate` (critic; defaults to `learning_rate`), `buffer_size`, `learning_starts`, `batch_size`, `tau`, `gamma`, `train_freq`, `gradient_steps`, `action_noise`, `policy_kwargs` (for example `net_arch`) and `seed`. The default policy MLP is [256, 256] with ReLU and a tanh-squashed actor output, the same as `models.py`. Check the exact signature against your installed version with `help(sbx.DDPG)`.
+
+One `train()` call does the following, for `gradient_steps` iterations:
+1. sample a batch (s, a, r, s′, done) from the buffer;
+2. y = r + γ(1 − done) Q_target(s′, μ_target(s′));
+3. take one Adam step on the critic for (Q(s,a) − y)²;
+4. take one Adam step on the actor for −Q(s, μ(s));
+5. Polyak-update both targets with τ.
+
+All of this is one `jax.jit` function. It is compiled on the first call (a few seconds of delay) and reused afterwards.
+
+### B.3 What sbx needs, and the piece of this repo that provides it
+
+| sbx / SB3 requirement | Why | Provided by |
+|---|---|---|
+| A **`gymnasium.Env`** with `reset(seed, options) → (obs, info)` and `step(a) → (obs, r, terminated, truncated, info)` | SB3 ≥ 2 speaks only the Gymnasium API | `BulletEnvAdapter`: wraps the custom `reset_bullet()` and `step_bullet()` 4-tuple API of the old-`gym` envs |
+| `observation_space` and `action_space` as **`gymnasium.spaces.Box`, float32** | Sizes the networks; SB3 checks the types | `to_gymnasium_box()` converts the old `gym.spaces.Box` |
+| Actions in a **bounded** Box, ideally [−1, 1] | The actor's tanh output is rescaled to the bounds | The envs already use [−1, 1] |
+| `terminated` vs `truncated` set correctly | Bootstrapping is correct only if time-limit cuts are `truncated` | Adapter: success → terminated; `n_steps` reached or exploded → truncated |
+| Episode statistics, if you want them logged | SB3's `Monitor` is the usual tool | Adapter puts `episode_reward` and `episode_exploded` in `info` at episode end; `EpisodeLoggerCallback` reads `self.locals["infos"]` |
+| A **VecEnv** | `learn()` always steps a vectorised env | `DummyVecEnv` (1 env, or the NumPy-only Agent<sub>o</sub> env) or `SubprocVecEnv(start_method="spawn")` (PyBullet, one process each) |
+| **Picklable env factories** for `SubprocVecEnv` | Each worker builds its own env | `make_train_env(...)` / `make_rotation_env(...)` return `_init` closures; spawn re-imports the module in each worker |
+| **Action noise** object (DDPG is deterministic) | Exploration | `make_action_noise()` → OU, vectorised for n_envs > 1 |
+| A **stopping rule** | `learn()` needs `total_timesteps` | upper bound `n_episodes × n_steps × n_envs`, plus the callback returning `False` after `n_episodes` |
+| **Save, load, inference** | Checkpoints and deployment | `save_model()` → `model.zip`; `load_ddpg()` (with `env=` to continue training, which also re-attaches the noise); `predict()` = `model.predict(deterministic=True)` |
+| **Python packages**: `sbx-rl` (pulls `stable-baselines3`, `flax`, `optax`, `tensorflow-probability`), `jax` (+ `jax[cuda12]` for GPU), `gymnasium` | — | `requirements.txt` |
+| **JAX memory settings set before JAX is imported** | By default JAX grabs 75% of the GPU at start-up; with several processes (workers each holding a frozen Agent<sub>o</sub>, plus the learner) that runs out of memory | `os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")` at the very top of both mains and in `panda_frite_env_complete.py`, before `import sbx` |
+
+### B.4 Data flow during `model.learn()`
+
+```mermaid
+flowchart LR
+  subgraph Learner process
+    L[sbx DDPG<br/>JAX actor/critic] -->|"μ(s) + OU noise"| VE[SubprocVecEnv]
+    VE -->|"obs, r, terminated, truncated, infos"| RB[(SB3 ReplayBuffer<br/>shared)]
+    RB -->|batch 128| JIT["jit train step<br/>critic → actor → targets"]
+    JIT --> L
+    VE -->|infos| CB[EpisodeLoggerCallback<br/>files + save + stop]
+  end
+  VE <-->|pipes| W1[worker 1<br/>BulletEnvAdapter<br/>+ PyBullet + IK<br/>+ frozen Agent_o]
+  VE <-->|pipes| W2[worker 2 …]
+  VE <-->|pipes| WN[worker n_envs]
+```
+
+### B.5 Writing a new environment that sbx can train
+
+1. Subclass `gymnasium.Env` (or adapt an existing env as `BulletEnvAdapter` does).
+2. Define float32 `Box` spaces, with actions in [−1, 1].
+3. In `reset` and `step`, return the Gymnasium tuples, and keep `terminated` (task over) separate from `truncated` (time limit or crash).
+4. Run `stable_baselines3.common.env_checker.check_env(env)` once.
+5. Wrap it in a VecEnv, then call `DDPG("MlpPolicy", vec_env, ...)` and `.learn(...)`.
+
+### B.6 Switching algorithms
+
+Thanks to the adapter, any sbx off-policy algorithm can be swapped in with the same environment code. In `sbx_utils.make_ddpg`:
+
+```python
+from sbx import TD3, SAC
+model = TD3("MlpPolicy", vec_env, action_noise=..., **kw)  # twin critics, delayed actor
+model = SAC("MlpPolicy", vec_env, **kw)                    # stochastic, no external noise needed
+```
+
+`qf_learning_rate` is accepted by these algorithms too. SAC ignores `action_noise`. `load_ddpg` would need the same class change.
+
+---
+
+# Annex C: switching the simulated robot to the UR5e
+
+The simulated Franka Panda was replaced by a **UR5e arm with a Robotiq Hand-E gripper**. The goal was to change the robot without changing the task: same tube, same tracked points, same observations, actions, rewards and target database.
+
+### C.1 What changed, file by file
+
+| File | Change | Reason |
+|---|---|---|
+| `envs/urdf/ur5e/ur5e_gripper.urdf` | **New.** Copy of the UR5e + Hand-E URDF. Every `package://ur_description/meshes/` and `package://robotiq_description/meshes/` path was rewritten to `meshes/`. | `package://` paths are a ROS convention; PyBullet cannot resolve them. Paths relative to the URDF file work without ROS. |
+| `envs/urdf/ur5e/meshes/ur5e/{visual,collision}/` | **New.** 14 arm meshes (`.dae` visual, `.stl` collision). | Referenced by the URDF. |
+| `envs/urdf/ur5e/meshes/hande/` | **New.** 6 gripper meshes. | Referenced by the URDF. |
+| `envs/panda_robot.py` | Rewritten for the UR5e (C.2). The class keeps the name `PandaArm` and the same methods and return values. | The env, `main_box.py` and the database generator call `PandaArm` directly; keeping its interface means none of them had to change. |
+| `envs/panda_frite_env_complete.py` | 1) The two `self._ik_dh.forward_K(q_values)` calls (in `go_to_cartesian_bullet` and `go_to_cartesian_ros`) became `self.panda_arm.forward_K(q_values)`. 2) The finger anchors of the tube use the finger link indices looked up by name instead of the Panda's hard-coded 10 and 11. | 1) `IK_DH.forward_K` is the Panda's kinematics and reshapes its input to 7 joints, so it crashes with 6. 2) Link indices depend on the URDF's structure; on another robot 10 and 11 can be any link. |
+| `envs/urdf/franka_panda/`, `envs/ik_dh.py` | Unchanged, no longer used. | Kept so the Panda can be restored (C.6). |
+
+### C.2 Inside `panda_robot.py`
+
+| Part | Panda (before) | UR5e (now) | Reason |
+|---|---|---|---|
+| Joint indices | hard-coded `[0..6]`, end effector 9 | looked up by name from the URDF: `shoulder_pan_joint` … `wrist_3_joint`, fingers `hande_left/right_finger_joint`, end effector link `ee_link` | The UR5e URDF has fixed joints before and between the moving ones (base, flange, tool0), so its indices differ. Names are robust to that. |
+| Initial joints | `[0, 0, 0, −π/2, 0, π/2, π/4]` | `HOME_ARM_Q = [−0.2428, −1.3596, 0.8855, −1.0968, −1.5712, −1.8136]` | See C.3. |
+| Joint limits | Panda values typed in | read from the URDF (±2π, elbow ±π) | One source of truth; no copy to keep in sync. |
+| Inverse kinematics | `IK_DH.incremental_ik` (Panda Craig DH, SymPy), then `q[6] += π/4` | `p.calculateInverseKinematics` on `ee_link`, with joint limits, ranges and rest poses (null-space), 100 iterations, tolerance 1e-4 | `IK_DH` is built from the Panda's geometry and the +π/4 is a Panda flange offset. PyBullet's solver reads the geometry from whatever URDF is loaded. The rest poses keep the solution close to the home posture, which matters because the UR5e's ±2π joints allow several equivalent solutions. |
+| `calculateInverseKinematics` return | `q, numSteps, maxDelta, is_inside_limits` | same 4 values (`numSteps` = iteration cap, `maxDelta` = 0, since PyBullet does not report them) | Same interface for every caller. |
+| Forward kinematics | `IK_DH.forward_K` (in `ik_dh.py`) | new `PandaArm.forward_K(q)`: UR5e standard DH (d1 = 0.1625, a2 = −0.425, a3 = −0.3922, d4 = 0.1333, d5 = 0.0997, d6 = 0.0996) + 0.1365 m to `ee_link`, + the URDF's π rotation between `base_link` and the DH base, + the robot's world pose; truncated to 1 mm like the original | The env checks every IK solution by computing its FK independently. An analytic model does that without moving the simulated robot. |
+| Gripper | `panda_finger_joint1/2`, open 0.04, "close" 0.025 | `hande_left/right_finger_joint`, `GRIPPER_OPEN` = 0.025, `GRIPPER_CLOSE` = 0.0, both fingers driven | PyBullet ignores the URDF's `<mimic>` tag, so the second finger must be commanded too. Open/close values are read from the joint axes and limits (C.5). |
+| Motor gains and forces | 7 × (position gain 0.03, velocity gain 1, force 500) | 6 × the same values | Same behaviour as before; only the size changed. |
+| Start-up check | — | prints `UR5e FK check: DH ee pos=…, bullet ee pos=…, error=…` | Confirms that the DH model matches the URDF (C.4). |
+
+### C.3 Why the start pose matters
+
+The env hard-codes the Panda's starting gripper pose: `initial_pos_gripper = [0.554, 0.0, 0.521]` and `initial_orien_gripper = [1, 0, 0, 0]` (tool pointing down). Many things are built from it:
+
+- the pedestal cube and the tube are placed under the gripper's position at load time;
+- `goal_space` and `pos_space` are boxes defined relative to `initial_pos_gripper`;
+- the 6D action clips the orientation to ±0.5 rad around [−π, 0, 0], which is that same orientation;
+- every target in `db.txt` was generated from that starting setup.
+
+A "natural" UR5e home pose puts the end effector somewhere else (about [0.49, 0.13, 0.35]). The tube would then sit away from the boxes and the database targets. Instead, the UR5e joint angles were **solved** (numerically, with the DH model of C.2) so that `ee_link` lands at exactly that position and orientation. The robot changes, but the scene and the task stay the same.
+
+### C.4 What did not need to change, and why
+
+- **Observations**: gripper position, orientation and velocities, the 4 tracked points, and the goal. All of them are in world coordinates and none are joint angles, so the size (30 or 36, +2 with E/NU) is unchanged.
+- **Rewards**: computed in the wrappers from distances between tracked points and goal points. No robot quantity is involved.
+- **Actions**: Cartesian gripper displacements turned into joint targets by IK. Only the IK changed.
+- **Agent<sub>o</sub>**: its env has no robot at all.
+- **Trained weights**: the observation and action formats are the same, so Panda-trained sbx models *load*. They were trained with different arm dynamics and reachability, though, so retrain before comparing results.
+
+### C.5 Known limits and open points
+
+1. **Not run yet.** PyBullet was not installed in the environment where the change was made. Only syntax was checked. Use the checklist in C.7.
+2. **Finger anchor offsets** (`[0.025, ∓0.01, −0.02]`) were tuned for the Panda's finger frames. The Hand-E finger frames are placed differently, so the tube's top nodes 6 and 9 may be pulled to the wrong place.
+3. **Gripper direction.** Open = 0.025 and closed = 0.0 come from reading the finger axes in the URDF. If the fingers move the wrong way, swap `GRIPPER_OPEN` and `GRIPPER_CLOSE`.
+4. **Motor force** is still 500 on every joint, inherited from the Panda code. The real UR5e is rated 150 N·m (shoulder, elbow) and 28 N·m (wrists).
+5. **Reachability.** The UR5e reaches differently from the Panda. Some corners of `pos_space` or some `db.txt` targets may become unreachable. `main_box.py` tests the corners but is not migrated to sbx (section 9).
+6. **ROS path** (`test_real`) is still written for the real Panda (`panda_link0`, Panda joint states).
+7. **`IK_DH` is still constructed** in `create_IK_DH()`, wasting start-up time.
+
+### C.6 Switching back to the Panda
+
+Restore `panda_robot.py` and `panda_frite_env_complete.py` from git (`git checkout -- <file>`). The UR5e URDF folder can stay; nothing loads it then.
+
+### C.7 Verification checklist
+
+Run from `DDPG_GPU_MPI/`, in the Python environment that has PyBullet.
+
+**Loading**
+- [ ] The URDF loads on its own without mesh warnings:
+  `python -c "import pybullet as p; p.connect(p.DIRECT); r=p.loadURDF('gym_panda_frite/envs/urdf/ur5e/ur5e_gripper.urdf', useFixedBase=True); print(p.getNumJoints(r))"`
+- [ ] Start a test with `--gui true`. The arm looks like a UR5e with a Hand-E, with no missing or misplaced parts.
+- [ ] The log shows `UR5e arm has N joints` and no `KeyError` on a joint or link name.
+
+**Kinematics**
+- [ ] `UR5e FK check: … error=` is at most a few millimetres. A larger error means the DH model in `forward_K` does not match the URDF; fix it before training, or every action may be rejected.
+- [ ] `*** PANDA Initial pos=` is about `[0.554, 0.0, 0.521]` and the orientation is about `[1, 0, 0, 0]` (or its opposite, `[−1, 0, 0, 0]`, the same rotation).
+- [ ] In the GUI the gripper points straight down at start.
+- [ ] `log_env_rank*.txt` has few or no `IK PRECISION`, `OUT OF LIMITS` or `OUT OF DISTANCE` lines during a short run. Many such lines mean actions are being skipped.
+
+**Scene**
+- [ ] The cube and the tube stand under the gripper, and the tube's top is attached to the gripper.
+- [ ] The tube's top looks right where nodes 6 and 9 attach to the fingers (C.5.2). If it is twisted or pulled sideways, adjust the offsets in `create_anchor_panda()`.
+- [ ] With `is_graphic_mode`, the blue `pos` box and red `goal` box sit around the gripper, as with the Panda.
+- [ ] The fingers close in the right direction if `close_gripper()` is used (C.5.3).
+
+**Behaviour**
+- [ ] A few test episodes with random or trained actions: the gripper moves smoothly, stays in `pos_space`, and the tube settles (`wait_until_frite_deform_ended` does not hit its 60 s cap each step).
+- [ ] No explosions (`exploded: True`) in the first episodes.
+- [ ] Short training run (e.g. `n_episodes` = 2, `n_steps` = 10): it completes and `env_panda/model.zip` is written.
+- [ ] Optionally, `generate_db` with the UR5e and compare the reachable targets with the shipped `db.txt`.
+
+**Housekeeping**
+- [ ] `git status` shows only the intended changes: `panda_robot.py`, `panda_frite_env_complete.py`, `urdf/ur5e/`, this guide.
+- [ ] Commit once the checks above pass.
+
+---
+
+*Unverified points: the sbx DDPG internals in B.2 are written from the library's documented design. sbx is not installed in this workspace, so they could not be checked against the source. The meaning of the `real/M_*` folder names is inferred. The UR5e changes in Annex C were not run (PyBullet is not installed in this workspace); the home joint angles were checked only against the DH model, not against the URDF in PyBullet.*
