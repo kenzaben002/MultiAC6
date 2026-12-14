@@ -367,7 +367,7 @@ Targets: θ′ ← τθ + (1 − τ)θ′ after every update.
 | Learning starts | after `batch_size` transitions | `ddpg.py` check / `learning_starts` | Update as soon as one batch exists. |
 | Exploration | Ornstein–Uhlenbeck, μ = 0, θ = 0.15, σ = 0.3, no decay | `utils.OUNoise` / `make_action_noise` | Temporally correlated noise gives smooth exploratory gripper paths; σ = 0.3 is 30% of the action range. |
 | Gradient steps per env step | 1 | old loop / `train_freq=1, gradient_steps=1` | One update per transition. |
-| Episodes × steps (train) | Agent<sub>p</sub>: 100 × 300; Agent<sub>o</sub>: 1920 × 100 (paper: 60 × 100 on each of 32 MPI ranks) | `env_train` | Limited by simulation cost. The old code ran 32 MPI ranks in parallel, so the config's value was per rank: see Annex A.4, point 7. |
+| Episodes × steps (train) | Agent<sub>p</sub>: 100 rounds × 32 envs × 300 steps; Agent<sub>o</sub>: 1920 × 100 (paper: 100 × 300 and 60 × 100 on each of 32 MPI ranks) | `env_train` | Limited by simulation cost. The old code ran 32 MPI ranks in parallel, so the config's value was per rank: see Annex A.4, point 7. |
 | Steps (test) | 30 in simulation, 8 on the real robot | `env_test.n_steps` | Few steps on the real robot for safety and time. |
 | Success threshold | 0.05 or 0.03 m (Agent<sub>p</sub>); 1–3° (Agent<sub>o</sub>) | `distance_threshold` | Test folders are named for it (`small_0_05` means small workspace, 5 cm). |
 | Seed | 9527 (+ rank) | `random_seed` | Reproducibility. |
@@ -532,7 +532,13 @@ These come from the switch itself. Check them before comparing new results with 
 
    - **Choice for Agent<sub>o</sub>:** `n_episodes` 60 → **1920** with `n_envs = 1`. It has no physics, so one process is fast, and it needs none of point 2's compensation.
    - **Buffer:** raised `max_memory_size` from 50,000 to **200,000**. Each old rank kept its whole history (≤ 6,000 transitions in a 50k buffer). One 50k buffer for 192,000 transitions would drop the oldest ones; 200k keeps all of them, like the old code (point 3).
-   - **Agent<sub>p</sub>** still has 100 episodes, so 32× less than the paper. 3200 episodes × 300 steps of soft-body physics is slow in one process: use `n_envs` there (with `gradient_steps`, point 2) or accept fewer episodes. To decide before training it.
+   - **Choice for Agent<sub>p</sub> (`train/Agent_p/reward_max`):** `n_envs` = **32**, `n_episodes` kept at **100**, `gradient_steps` = **32**, `max_memory_size` = **1,000,000**.
+     - The callback stops after `n_episodes` rounds of `n_envs` episodes, so 100 × 32 = **3200 episodes**, the paper's amount.
+     - Why parallel here and not for Agent<sub>o</sub>: 3200 episodes × 300 steps of soft-body physics in one process would take about 32× longer. kenobi has 128 cores and about 113 GB free, and each env uses about 1.1 GB, so 32 envs (≈ 35 GB) fit and leave cores for other users.
+     - `gradient_steps = n_envs`: one vec-env step brings 32 transitions; 32 updates of 128 samples restore the old sample count per transition (point 2). The updates are cheap next to the physics.
+     - Buffer: up to 3200 × 300 = 960,000 transitions; 1,000,000 keeps them all (old: 32 × 50,000 = 1.6M across the ranks, point 3).
+     - `reward_mean` and `reward_dtw` still have the old values (n_envs = 1): set them the same way before training them.
+     - Check first with a short run (`n_episodes = 1` in a copy of the folder): it shows that the 32 envs start and how long one round takes; the full run takes about 100 × that.
 
 ### A.5 Reusing the shipped `.pth` weights
 
