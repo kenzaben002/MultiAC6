@@ -28,8 +28,9 @@ from datetime import datetime
 import time
 
 from gym_panda_frite.envs.debug_gui import Debug_Gui
-from gym_panda_frite.envs.panda_robot import PandaArm
-from gym_panda_frite.envs.ik_dh import IK_DH
+from gym_panda_frite.envs.panda_robot import PandaArm, HOME_ARM_Q
+# UR5e version of the Panda IK_DH (same method: symbolic DH + incremental_ik)
+from gym_panda_frite.envs.ik_dh_ur5e import IK_DH_UR5e
 
 # JAX GPU memory : disable the default 75% preallocation (only effective if jax is not yet initialized)
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
@@ -336,7 +337,7 @@ class PandaFriteEnvComplete(gym.Env):
 		# Create and init IK DH
 		print("constructor IK_DH")
 		start = datetime.now()
-		self._ik_dh = IK_DH()
+		self._ik_dh = IK_DH_UR5e(home_q=HOME_ARM_Q)
 		print("constructor IK_DH time elapsed = {}\n".format(datetime.now()-start))
 		self.env_file_log.write("constructor IK_DH time elapsed = {}\n".format(datetime.now()-start))
 		self.env_file_log.flush()

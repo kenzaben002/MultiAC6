@@ -62,7 +62,9 @@ TOOL0_TO_EE_Z = 0.1365  # ee_link offset along tool0 z (hand_e_link == tool0)
 class PandaArm():
 
 	def __init__(self, name = "UR5e", startPosition = None, startOrientation = None, a_debug_gui = None, a_ik_dh = None):
-		# a_ik_dh is the Panda DH solver; kept in the signature for compatibility, not used for the UR5e
+		# a_ik_dh : IK_DH_UR5e (ik_dh_ur5e.py), created once by the env and used by calculateInverseKinematics
+		if a_ik_dh is None:
+			raise RuntimeError("=> PandaArm (UR5e) needs an IK_DH_UR5e solver (a_ik_dh) !!!")
 		self._ik_dh = a_ik_dh
 
 		self._debug_gui = a_debug_gui
@@ -154,25 +156,18 @@ class PandaArm():
 		self.execute_qvalues(q_values)
 
 	def calculateInverseKinematics(self, position, quat_orientation, euler_angles_to_add = None):
-		_, _, quaternion_angles = self.calculate_RT(position,quat_orientation,euler_angles_to_add,debug=False)
+		# Same method as the Panda: IK_DH incremental_ik (here IK_DH_UR5e, ik_dh_ur5e.py),
+		# started from the home pose, iterated until every entry of the 12-value pose
+		# [rotation matrix columns, position] is within atol of the target.
+		# (PyBullet's calculateInverseKinematics was not precise for large orientation changes.)
+		A_final, _, _ = self.calculate_RT(position,quat_orientation,euler_angles_to_add,debug=False)
 
-		max_num_iterations = 100
-		all_q = p.calculateInverseKinematics(self._id, self._end_eff_idx,
-								targetPosition=list(position),
-								targetOrientation=list(quaternion_angles),
-								lowerLimits=list(self._ik_lower_limits),
-								upperLimits=list(self._ik_upper_limits),
-								jointRanges=list(self._ik_range_limits),
-								restPoses=list(self._ik_rest_poses),
-								maxNumIterations=max_num_iterations,
-								residualThreshold=1e-4)
-
-		q_values = np.array([all_q[i] for i in self._arm_idx_in_dof])
+		q, numSteps, maxDelta = self._ik_dh.incremental_ik(self._ik_dh._q_init, self._ik_dh._A_init, A_final, atol=1e-4, maxNumSteps=100)
+		q_values = q.flatten()
 
 		is_inside_limits = bool(self.inside_limits(q_values))
 
-		# numSteps / maxDelta are not reported by PyBullet; kept for the same return signature
-		return q_values, max_num_iterations, 0.0, is_inside_limits
+		return q_values, numSteps, maxDelta, is_inside_limits
 
 	def forward_K(self, qvalues, truncate=True):
 		"""World position of ee_link for the 6 arm joint values (UR5e DH model).
