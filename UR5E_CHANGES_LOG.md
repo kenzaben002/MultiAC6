@@ -14,7 +14,7 @@ All tests were run on kenobi, from `DDPG_GPU_MPI/`, without a screen (over SSH).
 | 4 | About half of the moves refused (`IK PRECISION`, `OUT OF BOX`, `OUT OF DISTANCE`) | PyBullet's IK is not precise for large orientation changes | New IK `IK_DH_UR5e`, same method as the Panda's `IK_DH` | Fixed (commit `53e80a3`) |
 | 5 | Tube never settles (60 s waits) in one tilt family | 2 starting tilts are out of the UR5e's reach | Tilt reduced from −0.5 to −0.35 in the 2 families | Fixed (commit `d8f4d15`), checked on kenobi |
 | 6 | Are the tube's finger anchors (tuned for the Panda) right for the Hand-E? | PyBullet ignores the anchor offset for this tube: each node is glued where it already is | None needed | Checked with pictures and measurements |
-| 7 | The tube is not between the fingers: they sit on top of it | The fingers started **closed**: in this URDF 0 = open and 0.025 = closed, the opposite of what the code assumed | `GRIPPER_OPEN` and `GRIPPER_CLOSE` swapped in `panda_robot.py` | Fixed, to be checked on kenobi |
+| 7 | The tube is not between the fingers: they sit on top of it | The fingers started **closed**: in this URDF 0 = open and 0.025 = closed, the opposite of what the code assumed | `GRIPPER_OPEN` and `GRIPPER_CLOSE` swapped in `panda_robot.py` | Fixed (commit `adab3ce`), checked on kenobi |
 
 Open points are at the end.
 
@@ -294,10 +294,10 @@ An earlier version of this log said the tube was 7 cm wide and could not fit in 
 
 It reproduces the Panda's setup (fingers open around the tube) with a two-constant change. Nothing else in the code depends on the values.
 
-### To check on kenobi
+### Result (kenobi)
 
-- rerun `/tmp/anchor_check.py` and look at the pictures: the tube's top must sit between the fingers;
-- rerun the `generate_db` test: 0 refused moves and no 60 s waits, because the grip changed and the tube may behave differently.
+- `/tmp/anchor_check.py`: the finger attachment points are now 0.057 m apart (0.036 m with the fingers closed), just wider than the 5.0 cm tube. The front picture shows one finger on each side of the tube's top, as with the Panda. The tube moves 4 mm at most after being attached.
+- `generate_db` test (8 families × 3 goals): **0 refused moves**, **no 60 s wait** (longest: 16.5 s), total time 2 min 36 s.
 
 ---
 
