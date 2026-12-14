@@ -27,6 +27,7 @@ import random
 import argparse
 import time
 from datetime import datetime
+import wandb
 
 from stable_baselines3.common.vec_env import DummyVecEnv
 from sbx_utils import BulletEnvAdapter, EpisodeLoggerCallback, make_ddpg, load_ddpg, save_model, predict
@@ -211,11 +212,14 @@ def main():
 
 		callback = EpisodeLoggerCallback(n_envs=ddpg_n_envs, n_episodes=n_episodes, log_interval=ddpg_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log)
 
+		wandb.init(project="multiac6", name=args.config_file, config=json_decoder.config_data)
+
 		# upper bound : the callback stops training after n_episodes (x n_envs) episodes
 		model.learn(total_timesteps=n_episodes * n_steps * ddpg_n_envs, callback=callback, reset_num_timesteps=not ddpg_load)
 
 		save_model(model, model_path)
 		vec_env.close()
+		wandb.finish()
 		print("end mode train !")
 		print("time elapsed = {}".format(datetime.now()-start))
 		file_log.write("end mode train !\n")
