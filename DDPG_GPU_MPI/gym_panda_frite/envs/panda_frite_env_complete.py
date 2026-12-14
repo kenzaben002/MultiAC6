@@ -1277,10 +1277,25 @@ class PandaFriteEnvComplete(gym.Env):
 	def go_to_gripper_orientation_bullet(self):
 		self.compute_mesh_pos_to_follow(draw_normal=False)
 		pos_ee, _ = self.panda_arm.ee_pose(to_euler=False)
-		q_values, _, _, _ = self.panda_arm.calculateInverseKinematics(pos_ee, self.initial_orien_gripper, self.gripper_orientation_to_add)
+		q_values, _, _, is_inside_limits = self.panda_arm.calculateInverseKinematics(pos_ee, self.initial_orien_gripper, self.gripper_orientation_to_add)
+
+		# Safety check, same rule as go_to_cartesian_bullet: the tilt keeps the gripper in place,
+		# so the IK solution must leave it within 1 cm of its current position and inside the joint limits.
+		# An out-of-reach tilt makes the IK drift away (up to 50 cm with the UR5e), and executing it would
+		# swing the arm and the tube to a wrong pose. See UR5E_CHANGES_LOG.md, problems 5 and 8.
+		pos_fk = self.panda_arm.forward_K(q_values)
+		d = np.linalg.norm(pos_ee - pos_fk, axis=-1)
+		if (not is_inside_limits) or d > 0.01:
+			msg = "rank: {}, TILT REFUSED: orientation to add={}, gripper drift d={:.4f} m, inside limits={}".format(self.rank, self.gripper_orientation_to_add, d, is_inside_limits)
+			print("*** " + msg + " -> gripper NOT tilted !")
+			self.env_file_log.write(msg + "\n")
+			self.env_file_log.flush()
+			return False
+
 		self.panda_arm.execute_qvalues(q_values)
 		max_distance, time_elapsed = self.wait_until_frite_deform_ended()
-			
+		return True
+
 	def set_panda_initial_joints_positions(self, init_gripper = True):
 		self.panda_arm.set_initial_joints_positions(init_gripper)
 		gripper_pos, gripper_orien = self.panda_arm.ee_pose(to_euler=False)

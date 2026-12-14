@@ -15,6 +15,7 @@ All tests were run on kenobi, from `DDPG_GPU_MPI/`, without a screen (over SSH).
 | 5 | Tube never settles (60 s waits) in one tilt family | 2 starting tilts are out of the UR5e's reach | Tilt reduced from −0.5 to −0.35 in the 2 families | Fixed (commit `d8f4d15`), checked on kenobi |
 | 6 | Are the tube's finger anchors (tuned for the Panda) right for the Hand-E? | PyBullet ignores the anchor offset for this tube: each node is glued where it already is | None needed | Checked with pictures and measurements |
 | 7 | The tube is not between the fingers: they sit on top of it | The fingers started **closed**: in this URDF 0 = open and 0.025 = closed, the opposite of what the code assumed | `GRIPPER_OPEN` and `GRIPPER_CLOSE` swapped in `panda_robot.py` | Fixed (commit `adab3ce`), checked on kenobi |
+| 8 | The tilt step ran the IK result without checking it | Pre-existing gap (also in the Panda code); with the UR5e an unreachable tilt swung the arm and tube (problem 5) | Same 1 cm + joint-limit check as normal moves; the tilt is refused and logged as `TILT REFUSED` | Added, to be checked on kenobi |
 
 Open points are at the end.
 
@@ -37,8 +38,9 @@ It writes `generate_db.txt` next to the config; copy it as `db.txt` where it is 
 **Check after generating:**
 ```
 grep -c "OUT OF\|IK PRECISION" <folder>/log_env_rank0.txt
+grep -c "TILT REFUSED" <folder>/log_env_rank0.txt
 ```
-It must be 0 or close to 0. Each line is a move the robot refused (see problem 4).
+The first must be 0 or close to 0: each line is a move the robot refused (problem 4). The second must be 0: each line is a family whose starting tilt was refused, so its shapes were recorded without the tilt (problem 8).
 
 **Do it last**, after every other check passes. Otherwise the database is built on a robot that still has problems.
 
@@ -301,11 +303,53 @@ It reproduces the Panda's setup (fingers open around the tube) with a two-consta
 
 ---
 
+## 8. Safety check on the tilt
+
+### Problem
+
+At the start of each family, `go_to_gripper_orientation_bullet` tilts the gripper (`x_rot`, `y_rot`). It ran the IK result **without checking it**. The Panda code had the same gap. Normal moves are protected: `go_to_cartesian_bullet` refuses a result that is more than 1 cm from the target or outside the joint limits. With the UR5e, an out-of-reach tilt made the arm swing to a wrong pose holding the tube (problem 5). Problem 5 removed the unreachable tilts from the configs, but nothing prevented it from happening again with another config.
+
+### Test (offline, on the DH model)
+
+What the IK gives for the tilt, from the start pose:
+
+| Tilt (`x_rot`, `y_rot`) | Steps | Gripper drift | Orientation error |
+|---|---|---|---|
+| The 8 tilts in use (including −0.35) | 19–20 | 0.0000 m | ≤ 0.01° |
+| (0, −0.40), at the limit | 101 (cap) | 0.0006 m | 0.00° |
+| (0.5, −0.45), at the limit | 101 (cap) | 0.008 m | 0.00° |
+| (0.5, −0.50), out of reach | 101 (cap) | 0.035 m | 0.00° |
+| (0, −0.50), out of reach | 101 (cap) | 0.499 m | 0.00° |
+
+When a tilt is out of reach, the IK still reaches the **orientation**, but the gripper **drifts away from its position**. So the gripper's position is the right thing to check.
+
+### Fix
+
+`panda_frite_env_complete.py`, `go_to_gripper_orientation_bullet`, before executing the IK result:
+- compute where the result would put the gripper (`panda_arm.forward_K`);
+- if that is more than **1 cm** from the gripper's current position, or a joint is outside its limits, **don't move**: print `*** ... TILT REFUSED ... -> gripper NOT tilted !` and write a `TILT REFUSED` line to `log_env_rank*.txt`;
+- the function now returns `True` when the tilt was done and `False` when it was refused. No caller uses the value yet.
+
+### Why this fix
+
+- It is the **same rule** as normal moves (1 cm + joint limits), so both kinds of moves behave the same way.
+- 1 cm accepts every tilt in use (drift 0.0000 m) and the ones right at the limit (≤ 8 mm), and refuses the ones that are really out of reach (3.5 cm and 50 cm).
+- Not moving is safe: the arm stays where it is, and the tube is not dragged.
+
+### Limit
+
+If a tilt is refused during `generate_db`, the database still writes that family's header with the requested tilt, but the shapes are recorded **without** the tilt. After generating, check:
+```
+grep -c "TILT REFUSED" <folder>/log_env_rank0.txt
+```
+It must be 0. If it isn't, reduce that family's tilt in the config (as in problem 5) and generate again.
+
+---
+
 ## Open points
 
 | Point | Why it matters | Suggested fix |
 |---|---|---|
-| **No check on the tilt** (`go_to_gripper_orientation_bullet`) | If a tilt is ever out of reach again, the arm goes to a wrong pose holding the tube (problem 5). Normal moves are already checked (`go_to_cartesian_bullet` refuses more than 1 cm) | Apply the same check: compute the FK of the IK result and don't move if it misses by more than 1 cm |
 | **The generator saves goals even when the move was refused** (`database_frite.py`, `write_floats_with_gripper_pos`) | It would save a target next to the tube shape from wherever the arm actually is. With 0 refusals now, it no longer happens in tests, but nothing prevents it | Skip the goal, or save the real `ee_pose`, when the move is refused |
 | **Regenerate every `db.txt`, then retrain Agent<sub>o</sub> and Agent<sub>p</sub>** | Every shipped database and every trained model comes from the Panda | After the points above |
 | **Motor force** hard-coded at 500 in `panda_robot.py`; `joint_motor_control_force` in the configs is read but never used | No effect measured (problem 3) | Use the config value if the motors are ever tuned |
