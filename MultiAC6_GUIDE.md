@@ -87,8 +87,9 @@ flowchart LR
 | `envs/panda_frite_env_wrapper_reward_mean.py` | Reward = −mean distance. |
 | `envs/panda_frite_env_wrapper_reward_dtw.py` | Reward = −sum of distances (named "dtw" in the code). |
 | `envs/panda_frite_env_rotation_gripper.py` | Agent<sub>o</sub>'s env. No physics; the reward is the distance between the chosen and desired Euler angles. |
-| `envs/panda_robot.py` | `PandaArm` (name kept; now drives the **UR5e**, see Annex C): loads `urdf/ur5e/ur5e_gripper.urdf`, finds joints and links by name, reads joint limits from the URDF, does IK with PyBullet's `calculateInverseKinematics` and FK with the UR5e DH model (`forward_K`), executes joint targets, reads end-effector pose and velocity. End effector = link `ee_link`. |
-| `envs/ik_dh.py` | `IK_DH`: Panda-only. Builds symbolic forward kinematics and the Jacobian from Franka's **Craig DH parameters** with SymPy and solves IK incrementally. Since the UR5e switch it is still constructed by the env at start-up but **no longer used**. |
+| `envs/panda_robot.py` | `PandaArm` (name kept; now drives the **UR5e**, see Annex C): loads `urdf/ur5e/ur5e_gripper.urdf`, finds joints and links by name, reads joint limits from the URDF, does IK with `IK_DH_UR5e.incremental_ik` (`ik_dh_ur5e.py`) and FK with the UR5e DH model (`forward_K`), executes joint targets, reads end-effector pose and velocity. End effector = link `ee_link`. |
+| `envs/ik_dh.py` | `IK_DH`: Panda-only. Builds symbolic forward kinematics and the Jacobian from Franka's **Craig DH parameters** with SymPy and solves IK incrementally. **No longer used** since the UR5e switch; kept for the Panda. |
+| `envs/ik_dh_ur5e.py` | `IK_DH_UR5e`: the same method as `IK_DH` (symbolic DH with SymPy, symbolic Jacobian, numba, `incremental_ik` from the home pose) for the UR5e's standard DH parameters plus the URDF's fixed transforms. Built once by the env (`create_IK_DH()`) and used by `PandaArm.calculateInverseKinematics`. See `UR5E_CHANGES_LOG.md`, problem 4. |
 | `envs/debug_gui.py` | Draws text, lines, crosses and boxes in the PyBullet GUI. |
 | `envs/urdf/` | Robot and scene models (section 4). |
 | `envs/vtk/frite.vtk` | Default tetrahedral mesh of the tube. `vtk/meshes/parallelepiped_cell_size_*.vtk` are alternative meshes of a block-shaped object. |
@@ -104,8 +105,9 @@ flowchart TD
     AD --> RW[RewardMax / Mean / DTW wrapper]
     RW --> PE[PandaFriteEnvComplete]
     PE --> ENVPB[environment.Environment<br/>PyBullet + stepping thread]
-    PE --> PA["panda_robot.PandaArm (UR5e)<br/>PyBullet IK + DH forward_K"]
-    PE -.->|built, unused| IK[ik_dh.IK_DH]
+    PE --> PA["panda_robot.PandaArm (UR5e)<br/>IK_DH_UR5e IK + DH forward_K"]
+    PE -->|builds once| IK[ik_dh_ur5e.IK_DH_UR5e]
+    PA --> IK
     PE --> DBF[database_frite.Database_Frite] --> DBT[(db.txt)]
     PE -->|orientation index = 2| AO["sbx DDPG.load<br/>env_rotation_gripper/model.zip"]
     PE --> VTK[(frite.vtk)]
@@ -206,7 +208,7 @@ For each episode, test mode prints the initial error, each action, and the dista
 
 ### 4.1 Why each model is there
 
-- **`ur5e_gripper.urdf`** gives PyBullet the arm's kinematic chain, joint limits, and the links used for anchors: `ee_link` (the point between the Hand-E fingers, 0.1365 m beyond the flange) is the end effector, and `hande_left_finger` / `hande_right_finger` are the fingers. Their indices are looked up by name at load time. IK is done by PyBullet; the action-validity check uses the analytic UR5e DH model (`PandaArm.forward_K`). With the Panda, link 9 was the end effector, links 10 and 11 the fingers, and IK used `IK_DH` (Craig DH, `d7` = 0.2104 m).
+- **`ur5e_gripper.urdf`** gives PyBullet the arm's kinematic chain, joint limits, and the links used for anchors: `ee_link` (the point between the Hand-E fingers, 0.1365 m beyond the flange) is the end effector, and `hande_left_finger` / `hande_right_finger` are the fingers. Their indices are looked up by name at load time. IK is done by `IK_DH_UR5e` (`ik_dh_ur5e.py`); the action-validity check uses the analytic UR5e DH model (`PandaArm.forward_K`). With the Panda, link 9 was the end effector, links 10 and 11 the fingers, and IK used `IK_DH` (Craig DH, `d7` = 0.2104 m).
 - **`my_cube.urdf`** is a rigid, fixed pedestal. The tube's bottom nodes (0, 2, 3, 4, 5) are pinned to it with `createSoftBodyAnchor`.
 - **`plane.urdf`** is visual context and a floor.
 - **`frite.vtk`** is a Gmsh tetrahedral cylinder: radius 3.5 cm, height 1.03 m, 70 points, 104 cells. Node 0 is the bottom centre and node 1 the top centre. The top nodes are anchored to the gripper: node 1 to the end effector, node 6 to the left finger, node 9 to the right finger. The finger anchor offsets were tuned for the Panda's finger frames (Annex C.5).
@@ -440,7 +442,7 @@ For each family:
 2. **ROS imports are commented out** (the `"""` block at the top of `panda_frite_env_complete.py`). `test_real` and any config with `is_ros_version: true` fail with `NameError: rospy` until you uncomment them in a ROS environment.
 3. **Old weights do not load.** sbx expects `env_panda/model.zip` and `env_rotation_gripper/model.zip`. Any config with orientation index 2 fails at env construction if Agent<sub>o</sub>'s `model.zip` is missing.
 4. **`main_box.py` and `main_test_database_json.py` are not migrated.** They still need `torch`, `mpi4py` and `.pth` files.
-5. **Start-up is slow** (SymPy IK set-up, then JAX JIT compilation on the first update). This is normal. With the UR5e, the SymPy `IK_DH` set-up is no longer needed; removing `create_IK_DH()` from the env would save that time.
+5. **Start-up is slow** (SymPy IK set-up, then JAX JIT compilation on the first update). This is normal. With the UR5e, the SymPy set-up builds `IK_DH_UR5e` instead (about 5 s).
 6. **Run from `DDPG_GPU_MPI/`**: the URDF search path is set from `environment.py`, but configs and logs use relative paths.
 7. **With `n_envs` > 1**, each subprocess builds its own PyBullet, IK and (if index = 2) its own Agent<sub>o</sub> JAX model. Watch RAM and GPU memory; preallocation is disabled for that reason (Annex B.4).
 8. **The ROS / real-robot path is still Panda-only.** It publishes in `panda_link0` and reads the Panda's joint states. Do not use `is_ros_version: true` with the UR5e simulation (Annex C.5).
@@ -629,6 +631,8 @@ model = SAC("MlpPolicy", vec_env, **kw)                    # stochastic, no exte
 
 The simulated Franka Panda was replaced by a **UR5e arm with a Robotiq Hand-E gripper**. The goal was to change the robot without changing the task: same tube, same tracked points, same observations, actions, rewards and target database.
 
+Every problem met while testing the switch, with its cause, the tests that found it and the reasons for the fix, is logged in [`UR5E_CHANGES_LOG.md`](UR5E_CHANGES_LOG.md).
+
 ### C.1 What changed, file by file
 
 | File | Change | Reason |
@@ -647,8 +651,8 @@ The simulated Franka Panda was replaced by a **UR5e arm with a Robotiq Hand-E gr
 | Joint indices | hard-coded `[0..6]`, end effector 9 | looked up by name from the URDF: `shoulder_pan_joint` … `wrist_3_joint`, fingers `hande_left/right_finger_joint`, end effector link `ee_link` | The UR5e URDF has fixed joints before and between the moving ones (base, flange, tool0), so its indices differ. Names are robust to that. |
 | Initial joints | `[0, 0, 0, −π/2, 0, π/2, π/4]` | `HOME_ARM_Q = [−0.2428, −1.3596, 0.8855, −1.0968, −1.5712, −1.8136]` | See C.3. |
 | Joint limits | Panda values typed in | read from the URDF (±2π, elbow ±π) | One source of truth; no copy to keep in sync. |
-| Inverse kinematics | `IK_DH.incremental_ik` (Panda Craig DH, SymPy), then `q[6] += π/4` | `p.calculateInverseKinematics` on `ee_link`, with joint limits, ranges and rest poses (null-space), 100 iterations, tolerance 1e-4 | `IK_DH` is built from the Panda's geometry and the +π/4 is a Panda flange offset. PyBullet's solver reads the geometry from whatever URDF is loaded. The rest poses keep the solution close to the home posture, which matters because the UR5e's ±2π joints allow several equivalent solutions. |
-| `calculateInverseKinematics` return | `q, numSteps, maxDelta, is_inside_limits` | same 4 values (`numSteps` = iteration cap, `maxDelta` = 0, since PyBullet does not report them) | Same interface for every caller. |
+| Inverse kinematics | `IK_DH.incremental_ik` (Panda Craig DH, SymPy), then `q[6] += π/4` | `IK_DH_UR5e.incremental_ik` (`ik_dh_ur5e.py`): same method as the Panda (SymPy DH, 12-value pose, `q += pinv(J)·0.1·ΔA` from the home pose), UR5e DH + URDF fixed transforms, `atol` 1e-4, 100 steps max; no `+π/4` | The first version used PyBullet's `calculateInverseKinematics`. It was not precise for large orientation changes (the ±0.5 rad initial tilt drifted 5–17 cm), so about half of the moves were refused. See `UR5E_CHANGES_LOG.md`, problem 4. |
+| `calculateInverseKinematics` return | `q, numSteps, maxDelta, is_inside_limits` | same 4 values (`numSteps`, `maxDelta` from `incremental_ik`) | Same interface for every caller. |
 | Forward kinematics | `IK_DH.forward_K` (in `ik_dh.py`) | new `PandaArm.forward_K(q)`: UR5e standard DH (d1 = 0.1625, a2 = −0.425, a3 = −0.3922, d4 = 0.1333, d5 = 0.0997, d6 = 0.0996) + 0.1365 m to `ee_link`, + the URDF's π rotation between `base_link` and the DH base, + the robot's world pose; truncated to 1 mm like the original | The env checks every IK solution by computing its FK independently. An analytic model does that without moving the simulated robot. |
 | Gripper | `panda_finger_joint1/2`, open 0.04, "close" 0.025 | `hande_left/right_finger_joint`, `GRIPPER_OPEN` = 0.025, `GRIPPER_CLOSE` = 0.0, both fingers driven | PyBullet ignores the URDF's `<mimic>` tag, so the second finger must be commanded too. Open/close values are read from the joint axes and limits (C.5). |
 | Motor gains and forces | 7 × (position gain 0.03, velocity gain 1, force 500) | 6 × the same values | Same behaviour as before; only the size changed. |
@@ -675,13 +679,13 @@ A "natural" UR5e home pose puts the end effector somewhere else (about [0.49, 0.
 
 ### C.5 Known limits and open points
 
-1. **Not run yet.** PyBullet was not installed in the environment where the change was made. Only syntax was checked. Use the checklist in C.7.
+1. **Partly verified** (2026-12-14, on kenobi, without GUI): the URDF loads, the start pose and the DH model are correct, and `generate_db` runs with 0 refused moves. Not yet checked: the visual checks of C.7 (gripper, tube attachment), which need a screen. Details in `UR5E_CHANGES_LOG.md`.
 2. **Finger anchor offsets** (`[0.025, ∓0.01, −0.02]`) were tuned for the Panda's finger frames. The Hand-E finger frames are placed differently, so the tube's top nodes 6 and 9 may be pulled to the wrong place.
 3. **Gripper direction.** Open = 0.025 and closed = 0.0 come from reading the finger axes in the URDF. If the fingers move the wrong way, swap `GRIPPER_OPEN` and `GRIPPER_CLOSE`.
 4. **Motor force** is still 500 on every joint, inherited from the Panda code. The real UR5e is rated 150 N·m (shoulder, elbow) and 28 N·m (wrists).
 5. **Reachability.** The UR5e reaches differently from the Panda. Some corners of `pos_space` or some `db.txt` targets may become unreachable. `main_box.py` tests the corners but is not migrated to sbx (section 9).
 6. **ROS path** (`test_real`) is still written for the real Panda (`panda_link0`, Panda joint states).
-7. **`IK_DH` is still constructed** in `create_IK_DH()`, wasting start-up time.
+7. **Two tilt families were out of reach** at the start pose (`y_rot = −0.5` with `x_rot = 0` or `0.5`); in the three `generate_db/with_orientation` configs they were reduced to `y_rot = −0.35`. See `UR5E_CHANGES_LOG.md`, problem 5.
 
 ### C.6 Switching back to the Panda
 
