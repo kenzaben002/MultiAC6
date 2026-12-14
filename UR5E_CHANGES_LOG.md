@@ -15,7 +15,7 @@ All tests were run on kenobi, from `DDPG_GPU_MPI/`, without a screen (over SSH).
 | 5 | Tube never settles (60 s waits) in one tilt family | 2 starting tilts are out of the UR5e's reach | Tilt reduced from −0.5 to −0.35 in the 2 families | Fixed (commit `d8f4d15`), checked on kenobi |
 | 6 | Are the tube's finger anchors (tuned for the Panda) right for the Hand-E? | PyBullet ignores the anchor offset for this tube: each node is glued where it already is | None needed | Checked with pictures and measurements |
 | 7 | The tube is not between the fingers: they sit on top of it | The fingers started **closed**: in this URDF 0 = open and 0.025 = closed, the opposite of what the code assumed | `GRIPPER_OPEN` and `GRIPPER_CLOSE` swapped in `panda_robot.py` | Fixed (commit `adab3ce`), checked on kenobi |
-| 8 | The tilt step ran the IK result without checking it | Pre-existing gap (also in the Panda code); with the UR5e an unreachable tilt swung the arm and tube (problem 5) | Same 1 cm + joint-limit check as normal moves; the tilt is refused and logged as `TILT REFUSED` | Added, to be checked on kenobi |
+| 8 | The tilt step ran the IK result without checking it | Pre-existing gap (also in the Panda code); with the UR5e an unreachable tilt swung the arm and tube (problem 5) | Same 1 cm + joint-limit check as normal moves; the tilt is refused and logged as `TILT REFUSED` | Fixed (commit `4c71656`), checked on kenobi |
 
 Open points are at the end.
 
@@ -335,6 +335,10 @@ When a tilt is out of reach, the IK still reaches the **orientation**, but the g
 - It is the **same rule** as normal moves (1 cm + joint limits), so both kinds of moves behave the same way.
 - 1 cm accepts every tilt in use (drift 0.0000 m) and the ones right at the limit (≤ 8 mm), and refuses the ones that are really out of reach (3.5 cm and 50 cm).
 - Not moving is safe: the arm stays where it is, and the tube is not dragged.
+
+### Result (kenobi)
+
+`generate_db` test (8 families × 3 goals) with the check in place: **0 `TILT REFUSED`** and **0 refused moves**. The check does not get in the way of the tilts in use.
 
 ### Limit
 

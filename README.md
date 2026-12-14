@@ -103,6 +103,95 @@ Each element of this array contains the pose and goal space dimensions as well a
 The database will be created in a file named 'generate_db.txt'.
 If you want to use this generated new db, you will have to copy this file into a config folder and rename it as 'db.txt'. 
 
+### Database sizes: small, medium, large
+
+The configs in './trains_tests/simulation/generate_db/with_orientation/' come in 3 workspace sizes: how far the gripper may move from its start position to deform the tube. Each one generates 1000 deformations (8 families of initial gripper rotation).
+
+| Size | Goal box around the start position (approx.) | Used for |
+|---|---|---|
+| small | up to ~25 cm | **training** Agent<sub>o</sub> and Agent<sub>p</sub>, and testing |
+| medium | up to ~30 cm | testing only (generalisation to a larger space) |
+| large | up to ~40 cm, and lower | testing only (generalisation to a larger space) |
+
+Only **small** is needed to train and to run the test example below. Medium and large are only needed for the tests on larger spaces (folders `test/.../medium_*` and `test/.../large_*`).
+
+Each generation takes about 1.5 to 3 hours. The script waits for the Enter key at the start and at the end.
+
+### Option 1: generate only the small database
+
+```
+cd DDPG_GPU_MPI
+python main_json.py --mode generate_db --config_file './trains_tests/simulation/generate_db/with_orientation/small/config.json'
+```
+
+To keep it running if the SSH connection drops, run it in the background instead (`printf '\n\n'` presses Enter for you, `-u` writes the output at once):
+
+```
+cd DDPG_GPU_MPI
+d=trains_tests/simulation/generate_db/with_orientation/small
+rm -f $d/log_*.txt $d/generate_db.txt
+printf '\n\n' | nohup python -u main_json.py --mode generate_db --config_file ./$d/config.json > /tmp/gen_small.txt 2>&1 &
+```
+
+### Option 2: generate the 3 databases in parallel
+
+The code generates one database per command. This starts the 3 commands at the same time, in the background. Each one uses one CPU core, so the total time is about that of the slowest one (medium) instead of the sum. The results are the same as running them one after the other: each run has its own folder, log and output file.
+
+```
+cd DDPG_GPU_MPI
+for s in small medium large; do
+  d=trains_tests/simulation/generate_db/with_orientation/$s
+  rm -f $d/log_*.txt $d/generate_db.txt
+  printf '\n\n' | nohup python -u main_json.py --mode generate_db --config_file ./$d/config.json > /tmp/gen_$s.txt 2>&1 &
+done
+```
+
+To keep only small after starting all 3, stop the other two with `kill <process number>` (the numbers printed at start, or found with `ps aux | grep generate_db`).
+
+### Follow the progress
+
+```
+grep -c "Save meshes" /tmp/gen_small.txt /tmp/gen_medium.txt /tmp/gen_large.txt
+tail -n 2 /tmp/gen_small.txt /tmp/gen_medium.txt /tmp/gen_large.txt
+```
+
+Each count goes up to 1000. A run is finished when its output ends with `End generate db`.
+
+### Check a generated database
+
+```
+cd DDPG_GPU_MPI
+for s in small medium large; do
+  d=trains_tests/simulation/generate_db/with_orientation/$s
+  echo "== $s: goals=$(( $(awk 'NF==9' $d/generate_db.txt | wc -l) / 4 ))  refused=$(grep -c 'OUT OF\|IK PRECISION' $d/log_env_rank0.txt)  tilt_refused=$(grep -c 'TILT REFUSED' $d/log_env_rank0.txt)  waits_60s=$(grep -c '0:01:00' /tmp/gen_$s.txt)"
+done
+```
+
+Expected for each size: `goals=1000 refused=0 tilt_refused=0 waits_60s=0`, or very close.
+- `refused`: moves the robot could not make (the target was saved anyway).
+- `tilt_refused`: families whose initial gripper rotation was out of reach (their deformations were saved without the rotation).
+- `waits_60s`: moves after which the tube never stopped moving.
+
+See 'UR5E_CHANGES_LOG.md' for what these mean and what to do if they are not 0.
+
+### Copy the databases into the config folders
+
+Only after the check above. Small goes to the training folders and the small test folders; medium and large go to their test folders:
+
+```
+cd DDPG_GPU_MPI
+G=trains_tests/simulation/generate_db/with_orientation
+S=trains_tests/simulation
+for f in $S/train/Agent_o $S/train/Agent_p/reward_*; do cp $G/small/generate_db.txt $f/db.txt; done
+for s in small medium large; do
+  for f in $S/test/Agent_o/${s}_* $S/test/MultiAC6/${s}_* $S/test/MultiAC6Star/*/${s}_*; do cp $G/$s/generate_db.txt $f/db.txt; done
+done
+```
+
+With only small generated (option 1), run the first `for` line, then the second loop with `for s in small`.
+
+The `AC3` and `AC6` folders use the databases without initial rotation ('generate_db/without_orientation/'), and the `real/` folders are for the real robot; these commands don't touch them.
+
 ## How to train Agent<sub>o</sub>
 
 ```
