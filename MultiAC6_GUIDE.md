@@ -211,7 +211,7 @@ For each episode, test mode prints the initial error, each action, and the dista
 - **`ur5e_gripper.urdf`** gives PyBullet the arm's kinematic chain, joint limits, and the links used for anchors: `ee_link` (the point between the Hand-E fingers, 0.1365 m beyond the flange) is the end effector, and `hande_left_finger` / `hande_right_finger` are the fingers. Their indices are looked up by name at load time. IK is done by `IK_DH_UR5e` (`ik_dh_ur5e.py`); the action-validity check uses the analytic UR5e DH model (`PandaArm.forward_K`). With the Panda, link 9 was the end effector, links 10 and 11 the fingers, and IK used `IK_DH` (Craig DH, `d7` = 0.2104 m).
 - **`my_cube.urdf`** is a rigid, fixed pedestal. The tube's bottom nodes (0, 2, 3, 4, 5) are pinned to it with `createSoftBodyAnchor`.
 - **`plane.urdf`** is visual context and a floor.
-- **`frite.vtk`** is a Gmsh tetrahedral cylinder: radius 3.5 cm, height 1.03 m, 70 points, 104 cells. Node 0 is the bottom centre and node 1 the top centre. The top nodes are anchored to the gripper: node 1 to the end effector, node 6 to the left finger, node 9 to the right finger. The finger anchor offsets were tuned for the Panda's finger frames (Annex C.5).
+- **`frite.vtk`** is a Gmsh tetrahedral cylinder: radius 3.5 cm, height 1.03 m, 70 points, 104 cells. Node 0 is the bottom centre and node 1 the top centre. The top nodes are anchored to the gripper: node 1 to the end effector, node 6 to the left finger, node 9 to the right finger. The finger anchor offsets were tuned for the Panda's finger frames, but PyBullet ignores them for this tube (Annex C.5).
 
 ### 4.2 Material model
 
@@ -680,8 +680,8 @@ A "natural" UR5e home pose puts the end effector somewhere else (about [0.49, 0.
 ### C.5 Known limits and open points
 
 1. **Partly verified** (2026-12-14, on kenobi, without GUI): the URDF loads, the start pose and the DH model are correct, and `generate_db` runs with 0 refused moves. Not yet checked: the visual checks of C.7 (gripper, tube attachment), which need a screen. Details in `UR5E_CHANGES_LOG.md`.
-2. **Finger anchor offsets** (`[0.025, ∓0.01, −0.02]`) were tuned for the Panda's finger frames. The Hand-E finger frames are placed differently, so the tube's top nodes 6 and 9 may be pulled to the wrong place.
-3. **Gripper direction.** Open = 0.025 and closed = 0.0 come from reading the finger axes in the URDF. If the fingers move the wrong way, swap `GRIPPER_OPEN` and `GRIPPER_CLOSE`.
+2. **Finger anchor offsets** (`[0.025, ∓0.01, −0.02]`) were tuned for the Panda's finger frames. Measured on 2026-12-14: PyBullet ignores them for this deformable tube (nodes are glued where they are), so they have no effect; the tube is attached straight, centred, with no twist. See `UR5E_CHANGES_LOG.md`, problem 6.
+3. **Gripper direction.** The first version had open = 0.025 and closed = 0.0, which was backwards: the robot started with its fingers closed on top of the tube. Checked in PyBullet: 0 = open, 0.025 = closed. Fixed (`UR5E_CHANGES_LOG.md`, problem 7).
 4. **Motor force** is still 500 on every joint, inherited from the Panda code. The real UR5e is rated 150 N·m (shoulder, elbow) and 28 N·m (wrists).
 5. **Reachability.** The UR5e reaches differently from the Panda. Some corners of `pos_space` or some `db.txt` targets may become unreachable. `main_box.py` tests the corners but is not migrated to sbx (section 9).
 6. **ROS path** (`test_real`) is still written for the real Panda (`panda_link0`, Panda joint states).

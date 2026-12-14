@@ -12,7 +12,9 @@ All tests were run on kenobi, from `DDPG_GPU_MPI/`, without a screen (over SSH).
 | 2 | `cannot connect to X server` | `--gui` opens a window and an SSH session has no screen | Run without `--gui` | Workaround |
 | 3 | `No inertial data for link` warnings | 5 links without mass get 1 kg each from PyBullet | None: measured, no effect | Kept as is |
 | 4 | About half of the moves refused (`IK PRECISION`, `OUT OF BOX`, `OUT OF DISTANCE`) | PyBullet's IK is not precise for large orientation changes | New IK `IK_DH_UR5e`, same method as the Panda's `IK_DH` | Fixed (commit `53e80a3`) |
-| 5 | Tube never settles (60 s waits) in one tilt family | 2 starting tilts are out of the UR5e's reach | Tilt reduced from −0.5 to −0.35 in the 2 families | Fixed in the configs |
+| 5 | Tube never settles (60 s waits) in one tilt family | 2 starting tilts are out of the UR5e's reach | Tilt reduced from −0.5 to −0.35 in the 2 families | Fixed (commit `d8f4d15`), checked on kenobi |
+| 6 | Are the tube's finger anchors (tuned for the Panda) right for the Hand-E? | PyBullet ignores the anchor offset for this tube: each node is glued where it already is | None needed | Checked with pictures and measurements |
+| 7 | The tube is not between the fingers: they sit on top of it | The fingers started **closed**: in this URDF 0 = open and 0.025 = closed, the opposite of what the code assumed | `GRIPPER_OPEN` and `GRIPPER_CLOSE` swapped in `panda_robot.py` | Fixed, to be checked on kenobi |
 
 Open points are at the end.
 
@@ -202,6 +204,18 @@ The largest tilt the UR5e reaches toward −y, from the start pose (tested every
 - For `x_rot=0.5`, −0.40 would work, but it sits right at the limit. −0.35 leaves a margin.
 - It keeps all 8 directions with no code change.
 
+### Result
+
+Same `generate_db` test on kenobi (8 families × 3 goals), with the new configs:
+
+| | Before (−0.5) | After (−0.35) |
+|---|---|---|
+| Refused moves | 0 | **0** |
+| Waits at the 60 s cap | 2, in family `x_rot=0, y_rot=−0.5` | **none**; the longest wait was 11.6 s |
+| Family `x_rot=0, y_rot=−0.35` | – | 10.4 s, 5.8 s, 2.5 s |
+| Family `x_rot=0.5, y_rot=−0.35` | – | 3.3 s, 1.4 s, 1.6 s |
+| Total time | 4 min 24 s | **2 min 07 s** |
+
 ### Consequences
 
 - The −y direction is tilted **20° instead of 29°**. The shapes toward −y will be a bit less pronounced than in the paper. Mention this when comparing UR5e results with the paper.
@@ -210,12 +224,88 @@ The largest tilt the UR5e reaches toward −y, from the start pose (tested every
 
 ---
 
+## 6. Tube attachment to the Hand-E
+
+### Question
+
+The top of the tube is attached at 3 points (`create_anchor_panda`): node 1 to `ee_link`, node 6 to the left finger with offset `[0.025, −0.01, −0.02]`, node 9 to the right finger with `[0.025, 0.01, −0.02]`. The offsets were tuned for the Panda's fingers. With the wrong offsets, the top of the tube would be twisted or stretched, and every database shape would inherit that.
+
+### How it was checked (no screen)
+
+kenobi is only reachable over SSH, and X forwarding (`ssh -X`) didn't work (`$DISPLAY` empty). Instead, the script `/tmp/anchor_check.py`:
+1. builds the scene like `reset_env_bullet`, but stops before attaching the tube, and measures how far each top node is from its attachment point;
+2. attaches the tube, lets it settle, and measures how much the nodes really moved;
+3. saves pictures with PyBullet's software renderer (`getCameraImage` with `ER_TINY_RENDERER`), which needs no display. They were copied to Windows with `scp`.
+
+### Result
+
+| Node | Distance to its attachment point (predicted pull) | Real movement after attaching |
+|---|---|---|
+| 1 → `ee_link` | 0.023 m | 0.000 m |
+| 6 → left finger | 0.028 m | 0.000 m |
+| 9 → right finger | 0.028 m | 0.000 m |
+
+The whole tube moved by 3 mm at most (gravity). The pictures before and after attaching are identical. The gripper points straight down and the tube stands straight on the cube under the gripper, with no twist.
+
+**Correction.** This first reading of the pictures said the top of the tube sat between the fingers. It didn't: zoomed in, the fingers sat **on top** of the tube, because they were closed. That is problem 7.
+
+### Cause
+
+For this kind of tube (a deformable soft body loaded with `useNeoHookean`), PyBullet **ignores the offset** passed to `createSoftBodyAnchor`: each node is glued where it already is relative to the link. This comes from the measurement above, not from PyBullet's documentation.
+
+### Decision
+
+No change to the offsets. They have no effect, so they can't be wrong. The tube is attached as loaded, centred under the gripper, with its top 2.3 cm above `ee_link`. That is the same height as with the Panda, because the tube's placement depends only on the cube and the gripper position, which didn't change.
+
+The tube is glued wherever the fingers are when it gets attached, so the fingers must be **open** at that moment. See problem 7.
+
+---
+
+## 7. The tube is not between the fingers
+
+### Symptom
+
+In the zoomed pictures of problem 6, the top of the tube ended **right under** the fingers. The fingers touched only its top face instead of surrounding it, and from the front they looked like one merged block. With the Panda, the fingers started open (`panda_finger_joint1 = 0.04`, so 8 cm apart), and the tube's top sat between them.
+
+### Test
+
+Script `/tmp/gripper_check.py` (kenobi, no screen). It measures the size and position of the hand, the 2 fingers and the tube in PyBullet (`getAABB`, tube mesh nodes), puts both fingers at 0 and then at 0.025, and saves pictures of each.
+
+| | Result |
+|---|---|
+| Finger value at start | **0.025** on both fingers (the code's `GRIPPER_OPEN`) |
+| Pictures at **q = 0** | one finger on **each side** of the tube, with the tube between them: **open** |
+| Pictures at **q = 0.025** | fingers merged into one block **on top** of the tube: **closed** |
+| Finger movement | along world x; from 0 to 0.025 the left finger moves −0.025 m and the right one +0.025 m, so both move toward the centre |
+| Width of the tube's top | **5.0 cm** (x and y) |
+| Heights | fingers go down to z = 0.509; tube top at z = 0.545, so open fingers surround the top 3.6 cm of the tube |
+
+### Cause
+
+In this Hand-E URDF, the finger joints have axes `−1 0 0` (left) and `1 0 0` (right): a larger value moves each finger **toward the centre**. So **0 = open** and **0.025 = closed**. The first UR5e version assumed the opposite (`GRIPPER_OPEN = 0.025`) and started with the fingers closed. Annex C.5 of the guide had already flagged this possibility.
+
+An earlier version of this log said the tube was 7 cm wide and could not fit in the Hand-E (5 cm). That was wrong: the measured width of the tube's top is 5.0 cm, and the q = 0 pictures show it between the open fingers.
+
+### Fix
+
+`panda_robot.py`: `GRIPPER_OPEN = 0.0` and `GRIPPER_CLOSE = 0.025` (were 0.025 and 0.0). `set_initial_joints_positions` puts the fingers at `GRIPPER_OPEN`, so the robot now starts with them open, and the tube is attached between them, like with the Panda. `close_gripper()` uses `GRIPPER_CLOSE`, and the env doesn't call it.
+
+### Why this fix
+
+It reproduces the Panda's setup (fingers open around the tube) with a two-constant change. Nothing else in the code depends on the values.
+
+### To check on kenobi
+
+- rerun `/tmp/anchor_check.py` and look at the pictures: the tube's top must sit between the fingers;
+- rerun the `generate_db` test: 0 refused moves and no 60 s waits, because the grip changed and the tube may behave differently.
+
+---
+
 ## Open points
 
 | Point | Why it matters | Suggested fix |
 |---|---|---|
 | **No check on the tilt** (`go_to_gripper_orientation_bullet`) | If a tilt is ever out of reach again, the arm goes to a wrong pose holding the tube (problem 5). Normal moves are already checked (`go_to_cartesian_bullet` refuses more than 1 cm) | Apply the same check: compute the FK of the IK result and don't move if it misses by more than 1 cm |
-| **Finger anchors of the tube** (`create_anchor_panda`, `[0.025, ∓0.01, −0.02]`) | Tuned for the Panda's fingers. If wrong, the top of the tube is twisted or pulled, and every database shape is wrong | Check visually (needs a screen), then adjust the offsets |
 | **The generator saves goals even when the move was refused** (`database_frite.py`, `write_floats_with_gripper_pos`) | It would save a target next to the tube shape from wherever the arm actually is. With 0 refusals now, it no longer happens in tests, but nothing prevents it | Skip the goal, or save the real `ee_pose`, when the move is refused |
 | **Regenerate every `db.txt`, then retrain Agent<sub>o</sub> and Agent<sub>p</sub>** | Every shipped database and every trained model comes from the Panda | After the points above |
 | **Motor force** hard-coded at 500 in `panda_robot.py`; `joint_motor_control_force` in the configs is read but never used | No effect measured (problem 3) | Use the config value if the motors are ever tuned |

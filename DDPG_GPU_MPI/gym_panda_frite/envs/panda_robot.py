@@ -36,8 +36,10 @@ ARM_JOINT_NAMES = ['shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint',
 # Robotiq Hand-E fingers (prismatic, 0 .. 0.025 m each).
 # The URDF 'mimic' tag is ignored by PyBullet, so both fingers are driven.
 FINGER_JOINT_NAMES = ['hande_left_finger_joint', 'hande_right_finger_joint']
-GRIPPER_OPEN = 0.025   # fingers apart
-GRIPPER_CLOSE = 0.0    # fingers together
+# In this URDF a larger value moves each finger toward the centre (checked in PyBullet:
+# 0 = open, the tube fits between the fingers; 0.025 = closed, fingers on top of the tube).
+GRIPPER_OPEN = 0.0     # fingers apart
+GRIPPER_CLOSE = 0.025  # fingers together
 
 # Link used as end effector (TCP between the fingers, 0.1365 m from tool0)
 EE_LINK_NAME = 'ee_link'
