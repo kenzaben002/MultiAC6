@@ -177,6 +177,7 @@ cp ./trains_tests/simulation/train/Agent_o/env_rotation_gripper/model.zip \
    ./trains_tests/simulation/train/Agent_p/reward_max/env_rotation_gripper/
 
 # 3) train Agent_p (slow: soft-body physics). Parallel envs set by "ddpg": {"n_envs": N}
+#    n_episodes is the TOTAL with n_envs = 1, not per MPI rank as in the paper (Annex A.4, point 7)
 python main_json.py --mode train --config_file ./trains_tests/simulation/train/Agent_p/reward_max/config.json
 
 # 4) copy both model.zip files into a test folder, then test in simulation
@@ -366,7 +367,7 @@ Targets: θ′ ← τθ + (1 − τ)θ′ after every update.
 | Learning starts | after `batch_size` transitions | `ddpg.py` check / `learning_starts` | Update as soon as one batch exists. |
 | Exploration | Ornstein–Uhlenbeck, μ = 0, θ = 0.15, σ = 0.3, no decay | `utils.OUNoise` / `make_action_noise` | Temporally correlated noise gives smooth exploratory gripper paths; σ = 0.3 is 30% of the action range. |
 | Gradient steps per env step | 1 | old loop / `train_freq=1, gradient_steps=1` | One update per transition. |
-| Episodes × steps (train) | Agent<sub>p</sub>: 100 × 300; Agent<sub>o</sub>: 60 × 100 | `env_train` | Limited by simulation cost; the old code ran 32 MPI ranks in parallel. |
+| Episodes × steps (train) | Agent<sub>p</sub>: 100 × 300; Agent<sub>o</sub>: 1920 × 100 (paper: 60 × 100 on each of 32 MPI ranks) | `env_train` | Limited by simulation cost. The old code ran 32 MPI ranks in parallel, so the config's value was per rank: see Annex A.4, point 7. |
 | Steps (test) | 30 in simulation, 8 on the real robot | `env_test.n_steps` | Few steps on the real robot for safety and time. |
 | Success threshold | 0.05 or 0.03 m (Agent<sub>p</sub>); 1–3° (Agent<sub>o</sub>) | `distance_threshold` | Test folders are named for it (`small_0_05` means small workspace, 5 cm). |
 | Seed | 9527 (+ rank) | `random_seed` | Reproducibility. |
@@ -397,7 +398,7 @@ Paths are written as `section.key`.
 | `env_train.n_episodes`, `n_steps` | Training budget. |
 | `env_test.*` | Episodes, steps, GUI sleeps, `do_episode_hit_return`, `real.publish_init_pos_mesh`. |
 | `ddpg.batch_size`, `max_memory_size`, `log_interval`, `load` | Used by sbx. `load: true` resumes from `model.zip`. |
-| `ddpg.n_envs` | **New, optional (default 1).** Number of parallel simulations; replaces MPI ranks. |
+| `ddpg.n_envs` | **New, optional (default 1).** Number of parallel simulations; replaces MPI ranks. With 1, `n_episodes` is the **total**, not per rank: see Annex A.4, point 7. |
 | `ddpg.gradient_steps` | **New, optional (default 1).** Gradient updates per env step. |
 | `ddpg.cuda` | **Ignored by sbx.** JAX picks the GPU if `jax[cuda]` is installed. |
 | `database.name` | Usually `db.txt`. |
@@ -518,6 +519,20 @@ These come from the switch itself. Check them before comparing new results with 
 4. **Truncation is handled correctly.** SB3 bootstraps from the final observation at a time-limit cut (`truncated`), and only `terminated` zeroes the future value. The old code gave the same result by never setting `done` at the step limit.
 5. **One critic output** instead of 3 identical ones. This should not matter for learning.
 6. **Learning starts** after `batch_size` transitions in the shared buffer (old: per rank).
+7. **Amount of training data: 32× less with the old configs.**
+   - Old: `mpirun -n 32` ran 32 ranks, each doing `n_episodes` of `env_train`. With gradients summed over the ranks, they trained one agent on all 32 ranks' data. So Agent<sub>o</sub>'s 60 episodes meant 60 × 32 = **1920 episodes** (up to 192,000 transitions), and Agent<sub>p</sub>'s 100 meant **3200**.
+   - New, with the default `n_envs = 1`: `n_episodes` is the total. The same config gives 32× less data. Nothing fails: the only sign is a very short training (Agent<sub>o</sub>: 14 s for 60 episodes on kenobi).
+   - Two ways to get the paper's amount of data back:
+
+     | | `n_episodes` × 32, `n_envs = 1` | `n_envs = 32`, same `n_episodes` |
+     |---|---|---|
+     | Processes | 1 | 32 PyBullet copies (RAM, cores) |
+     | Updates | 1 per transition, as each old rank did | 1 per 32 transitions unless `gradient_steps` is raised (point 2) |
+     | Time | Sequential: about 8 min for Agent<sub>o</sub> | Parallel, if the cores are free |
+
+   - **Choice for Agent<sub>o</sub>:** `n_episodes` 60 → **1920** with `n_envs = 1`. It has no physics, so one process is fast, and it needs none of point 2's compensation.
+   - **Buffer:** raised `max_memory_size` from 50,000 to **200,000**. Each old rank kept its whole history (≤ 6,000 transitions in a 50k buffer). One 50k buffer for 192,000 transitions would drop the oldest ones; 200k keeps all of them, like the old code (point 3).
+   - **Agent<sub>p</sub>** still has 100 episodes, so 32× less than the paper. 3200 episodes × 300 steps of soft-body physics is slow in one process: use `n_envs` there (with `gradient_steps`, point 2) or accept fewer episodes. To decide before training it.
 
 ### A.5 Reusing the shipped `.pth` weights
 

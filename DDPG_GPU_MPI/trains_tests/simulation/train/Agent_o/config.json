@@ -78,13 +78,13 @@
 		}
 	},
 	"env_train": {
-		"n_episodes": 60,
+		"n_episodes": 1920,
 		"n_steps": 100
 	},
 	"ddpg": {
 		 "log_interval": 2,
 		 "batch_size": 128,
-		 "max_memory_size": 50000,
+		 "max_memory_size": 200000,
 		 "load": false,
 		 "cuda": false
 	},
