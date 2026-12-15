@@ -35,6 +35,10 @@ IK error, orientation drift and the tube settle times.
       the tube and the Hand-E; arm motors 10x stronger; smaller x tilts (--diag_tilts). For each:
       training waits, tube movement after --watch s, fastest joint (name), finger travel, contacts.
 
+  --gui (any mode): open the PyBullet window (in the VNC desktop, or with DISPLAY set). With
+      --mode probe the camera looks at the gripper, and --variant picks one diagnose change, to see
+      the problem (baseline) and the fix (no_hand_collision) at the same point.
+
   --x_rot / --y_rot (any mode): replace the tilt of the tested families, to try another tilt
       (for example --families 2 6 --x_rot -0.35). The box is kept.
 
@@ -49,7 +53,9 @@ Run from DDPG_GPU_MPI (1 CPU core):
   python check_family_reach.py --mode search --families 2 5 6
   python check_family_reach.py --mode search --families 2 6 --x_rot -0.35
   python check_family_reach.py --mode probe --family 2 --target 0.414 -0.29 0.511
-  python check_family_reach.py --mode diagnose --family 2 --target 0.414 -0.29 0.511   # about 15 min
+  python check_family_reach.py --mode diagnose --family 2 --target 0.414 -0.29 0.511   # about 10 min
+  python check_family_reach.py --mode probe --family 2 --target 0.414 -0.29 0.511 --gui
+  python check_family_reach.py --mode probe --family 2 --target 0.414 -0.29 0.511 --gui --variant no_hand_collision
 """
 
 import os
@@ -87,6 +93,9 @@ parser.add_argument('--family', default=2, type=int, help='probe and diagnose mo
 parser.add_argument('--target', nargs=3, type=float, default=None, help='probe and diagnose modes: world point x y z (default: back top corner of the -y side, 1 cm inside)')
 parser.add_argument('--probe_time', default=60.0, type=float, help='probe mode: seconds to watch after arriving')
 parser.add_argument('--images', default=None, type=str, help='probe mode: folder for the snapshots')
+parser.add_argument('--gui', action='store_true', help='open the PyBullet window (run it in the VNC desktop, or set DISPLAY); probe mode points the camera at the gripper')
+parser.add_argument('--variant', default='baseline', choices=['baseline', 'fingers_free', 'fingers_held', 'fingers_locked', 'no_hand_collision', 'strong_arm'],
+	help='probe mode: one change in the scene, as in diagnose mode (no_hand_collision = the tube does not collide with the Hand-E)')
 parser.add_argument('--watch', default=20.0, type=float, help='diagnose mode: seconds to watch after arrival, per variant')
 parser.add_argument('--diag_tilts', nargs='*', type=float, default=[-0.45, -0.40, -0.35], help='diagnose mode: x tilts to try (rad)')
 parser.add_argument('--out', default=None, type=str, help='csv file (default ./family_reach_<mode>.csv)')
@@ -386,11 +395,16 @@ def mode_probe(env, families):
 	robot = robot_name(env)
 	folder = args.images or './probe_f{}_{}'.format(k, robot)
 	os.makedirs(folder, exist_ok=True)
-	print("\n=== probe: {} family {} tilt ({:+.2f},{:+.2f}) target [{:.3f} {:+.3f} {:.3f}]".format(
-		robot, k, fam[4], fam[5], target[X], target[Y], target[Z]), flush=True)
+	print("\n=== probe: {} family {} tilt ({:+.2f},{:+.2f}) target [{:.3f} {:+.3f} {:.3f}] variant {}".format(
+		robot, k, fam[4], fam[5], target[X], target[Y], target[Z], args.variant), flush=True)
 
-	row = run_point(env, fam, k, target)
+	if args.gui:
+		look_at_gripper(env)
+	row = run_point(env, fam, k, target, setup=variant_setup(args.variant))
 	print_row(row, prefix="arrival: ")
+	if args.gui:
+		look_at_gripper(env)
+		print("GUI: watch the gripper and the top of the tube (mouse wheel = zoom, ctrl + left drag = rotate)", flush=True)
 	names = link_names(env.panda_id)
 	movable = [i for i in range(p.getNumJoints(env.panda_id)) if p.getJointInfo(env.panda_id, i)[2] != p.JOINT_FIXED]
 	center = np.asarray(env.panda_arm.ee_pose(to_euler=False)[0]) - np.array([0.0, 0.0, 0.35])
@@ -434,7 +448,20 @@ def mode_probe(env, families):
 	touched = sorted(set(x.split(':')[0] for r in rows for x in r['near_links'].split()))
 	print("robot links within 1 cm of the tube at some point: {}".format(", ".join(touched) or "none"))
 	print("snapshots ({}): {}".format(len(images), os.path.abspath(folder)))
+	if args.gui:
+		try:
+			input("press Enter to close the window ")
+		except EOFError:
+			pass
 	return rows
+
+
+def look_at_gripper(env):
+	"""GUI: camera on the gripper and the top of the tube, side panels hidden."""
+	p.configureDebugVisualizer(p.COV_ENABLE_GUI, 0)
+	ee, _ = env.panda_arm.ee_pose(to_euler=False)
+	p.resetDebugVisualizerCamera(cameraDistance=0.45, cameraYaw=60, cameraPitch=-20,
+		cameraTargetPosition=[ee[0], ee[1], ee[2] - 0.08])
 
 
 # ------------------------------------------------------------------------------- diagnose mode
@@ -510,6 +537,16 @@ def watch(env, seconds, dt=0.25):
 		touch_samples="{}/{}".format(touching, n))
 
 
+def variant_setup(name):
+	"""Scene change of a diagnose variant (None = baseline)."""
+	return {'baseline': None,
+			'fingers_free': setup_free_fingers,
+			'fingers_held': setup_hold_fingers(force=130.0, gain=0.1),
+			'fingers_locked': setup_hold_fingers(force=2000.0, gain=1.0),
+			'no_hand_collision': setup_no_hand_collision,
+			'strong_arm': setup_strong_arm}[name]
+
+
 def mode_diagnose(env, families):
 	"""Same family, same point, one change at a time: which change makes the tube settle?"""
 	k = args.family
@@ -519,12 +556,8 @@ def mode_diagnose(env, families):
 	target = np.array(args.target, dtype=float) if args.target is not None else np.array([low[X], low[Y], high[Z]])
 	robot = robot_name(env)
 
-	variants = [('baseline', fam, None),
-				('fingers_free', fam, setup_free_fingers),
-				('fingers_held', fam, setup_hold_fingers(force=130.0, gain=0.1)),
-				('fingers_locked', fam, setup_hold_fingers(force=2000.0, gain=1.0)),
-				('no_hand_collision', fam, setup_no_hand_collision),
-				('strong_arm', fam, setup_strong_arm)]
+	variants = [(n, fam, variant_setup(n)) for n in
+				['baseline', 'fingers_free', 'fingers_held', 'fingers_locked', 'no_hand_collision', 'strong_arm']]
 	for x in args.diag_tilts:
 		f2 = list(fam)
 		f2[4] = x
@@ -562,11 +595,11 @@ def main():
 	selected = args.families or list(range(1, len(families) + 1))
 	out = args.out or './family_reach_{}.csv'.format(args.mode)
 
-	env_pybullet = Environment(json_decoder=json_decoder, gui=False)
+	env_pybullet = Environment(json_decoder=json_decoder, gui=args.gui)
 	env_pybullet.startThread()
 	db = Database_Frite(json_decoder=json_decoder)
 	env = gym.make(json_decoder.config_data["env"]["name"], database=db, json_decoder=json_decoder,
-				   env_pybullet=env_pybullet, gui=False, env_rank=RANK).unwrapped
+				   env_pybullet=env_pybullet, gui=args.gui, env_rank=RANK).unwrapped
 
 	print("{} families in db, testing {}, mode {}, margin {:.0f} cm, step = {:.3f} m".format(
 		len(families), selected, args.mode, 100 * args.margin, env.max_vel * env.dt), flush=True)
