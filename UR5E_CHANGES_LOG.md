@@ -16,7 +16,7 @@ All tests were run on kenobi, from `DDPG_GPU_MPI/`, without a screen (over SSH).
 | 6 | Are the tube's finger anchors (tuned for the Panda) right for the Hand-E? | PyBullet ignores the anchor offset for this tube: each node is glued where it already is | None needed | Checked with pictures and measurements |
 | 7 | The tube is not between the fingers: they sit on top of it | The fingers started **closed**: in this URDF 0 = open and 0.025 = closed, the opposite of what the code assumed | `GRIPPER_OPEN` and `GRIPPER_CLOSE` swapped in `panda_robot.py` | Fixed (commit `adab3ce`), checked on kenobi |
 | 8 | The tilt step ran the IK result without checking it | Pre-existing gap (also in the Panda code); with the UR5e an unreachable tilt swung the arm and tube (problem 5) | Same 1 cm + joint-limit check as normal moves; the tilt is refused and logged as `TILT REFUSED` | Fixed (commit `4c71656`), checked on kenobi |
-| 9 | Agent<sub>p</sub> training about 15× too slow (≈45 s per step) | The far, high corners of the position boxes (unchanged from the Panda) are at the UR5e's reach limit: the tube takes 30–60 s to settle there, and the 32 envs wait for the slowest | Narrow the long sides of the boxes; widths measured with `check_family_reach.py --mode search` | In progress: search running on kenobi |
+| 9 | Agent<sub>p</sub> training about 15× too slow (≈45 s per step) | The top of the tube pressed on the Hand-E's collision shapes and kept turning `wrist_3`, so the tube never settled (60 s waits) in some families; the 32 envs wait for the slowest. Not the reach (first reading, wrong) | Hand-E collision shapes commented out in `ur5e_gripper.urdf`, as on the Panda hand; tilts and boxes unchanged | Fixed (commit `3ebc250`), checked on kenobi with `check_family_reach.py`; training speed to check |
 
 Open points are at the end.
 
@@ -351,7 +351,7 @@ It must be 0. If it isn't, reduce that family's tilt in the config (as in proble
 
 ---
 
-## 9. Slow training: box corners at the reach limit
+## 9. Slow training: the tube rubbing on the Hand-E
 
 ### What a family's box is
 
@@ -379,7 +379,7 @@ The old MPI code did the same: after each step every rank called `agent.update()
 ### Investigation
 
 1. **Env logs** (`log_env_rank*.txt`): no `TILT REFUSED`; `OUT OF BOX` as frequent in fast envs as in slow ones. The box limits logged at each episode (`UPDATE ENV BOX POS SPACE`) show that the 2 slowest envs (28, 31) had family `x_rot=−0.5, y_rot=0`, whose box goes to **−0.48 m** sideways, while the reduced family `x_rot=0, y_rot=−0.35` ran on rank 0 without any 60 s wait. So the problem-5 families are not the cause.
-2. **`check_family_reach.py`** (new, offline, 1 core): for each family, start an episode as in training, tilt, then move toward each corner of the box in training-sized steps with the training's IK and checks, and time the tube's settling. Result on the 64 corners (first run, `--mode corners`, 28 min):
+2. **First lead, the reach (wrong, see below).** `check_family_reach.py` (new, offline, 1 core): for each family, start an episode as in training, tilt, then move toward each corner of the box in training-sized steps with the training's IK and checks, and time the tube's settling. Result on the 64 corners (first run, `--mode corners`, 28 min):
 
 | Corner | Distance from the shoulder (0.16 m above the base) | Longest wait |
 |---|---|---|
@@ -397,27 +397,83 @@ The old MPI code did the same: after each step every rank called `agent.update()
    - A few corners are really out of reach (IK error 6.6 cm and 34 cm): those moves are refused by the safety check and cost no time.
    - In that first run, points exactly on the box edge were refused by the box check (the IK lands about 1 mm outside) and the script stopped short of them; points now sit 1 cm inside the box.
 
+### Why the reach was the wrong lead
+
+The corners result suggested that the far high corners were at the UR5e's reach limit, and the search (`--mode search`) was written to narrow the boxes. But it contradicted that reading:
+- families 1, 3, 4, 7, 8 passed at their original widths, family 5 lost 5 cm on −y, and **families 2 and 6 failed on −y at every width, even at 0.30 m** (0.57 m from the shoulder, well within reach): 60 s waits close in.
+- **The Panda code** (commit `ef6f5c6`, run with the same script in a separate worktree) passed families 2 and 6 at their original widths, with waits of 1.1–1.6 s.
+
+So the cause is specific to the UR5e + Hand-E, not to the distance.
+
+### Probe: watching one point for 60 s
+
+`check_family_reach.py --mode probe` moves to one point, then samples every 0.5 s the tube and gripper motion, the joint speeds and the tube's contacts. Same point for all runs: `[0.414, −0.29, 0.511]`, a corner of family 2 that waited 60 s.
+
+| Run | Tracked nodes move per 0.5 s, at the end | Fastest joint speed | Gripper drift | Tube touches the robot |
+|---|---|---|---|---|
+| UR5e, family 2 (−0.5, 0) | 1.6 mm, up to 11.6 mm: **never settles** | **0.73** | 0.06 mm | Hand-E body and right finger, every sample |
+| UR5e, family 3 (0, −0.35) | 0.22 mm | 0.10 | — | Hand-E, every sample |
+| UR5e, family 8 (−0.5, −0.5) | 0.12 mm | 0.07 | — | Hand-E, every sample |
+| Panda, family 2 | 0.10 mm | 0.017 | 0.06 mm | none (only the cube) |
+
+The arm holds its position, so it is not the reach. The tube touches the Hand-E in families 3 and 8 too, and settles there: the contact alone did not explain family 2 at this point. The clear difference was a joint moving 10× faster.
+
+### Diagnose: one change at a time
+
+`check_family_reach.py --mode diagnose` runs the same family 2 point several times from a fresh reset, with one change each time:
+
+| Variant | Longest training wait | Tube at the end | Fastest joint | Touches the Hand-E |
+|---|---|---|---|---|
+| baseline | **60 s** | 3.0 mm | `wrist_3_joint` 0.70 | 75/75 samples |
+| fingers free (no motor) | 1.7 s | 0.36 mm | `wrist_3_joint` 0.11 | 76/76 |
+| fingers held open (force 130) | **60 s** | 2.8 mm | `wrist_3_joint` 0.68 | 75/75 |
+| fingers locked (force 2000) | 10.1 s | 0.84 mm | `wrist_3_joint` 0.51 | 76/76 |
+| **no collision tube / Hand-E** | **1.4 s** | **0.105 mm** | `wrist_3_joint` **0.014** | **0/77** |
+| arm motors ×10 (5000) | 36.9 s | 2.9 mm | `wrist_3_joint` 0.57 | 75/75 |
+| x tilt −0.45 | 20.9 s | 0.46 mm | `wrist_3_joint` 0.34 | 77/77 |
+| x tilt −0.40 | 2.0 s | 0.35 mm | `wrist_3_joint` 1.06 | 78/78 |
+| x tilt −0.35 | 1.7 s | 0.25 mm | `wrist_3_joint` 0.30 | 77/77 |
+
+Only the variant without the contact gives the Panda's numbers (0.10 mm, joint speed 0.017). The fastest joint is always `wrist_3_joint`, not a finger: the earlier idea that the light, uncommanded fingers shook was wrong. Freeing the fingers or tilting less helps because it changes how the tube pushes on the gripper, but it does not remove the cause. Stronger arm motors don't help: the motor force is only a maximum, and the wrist's stiffness comes from its position gain (0.03).
+
+The run was also watched in the PyBullet window over VNC (`--gui`, `--variant`): the top of the tube presses on the Hand-E and the gripper turns back and forth around its own axis.
+
 ### Cause
 
-The boxes were drawn for the Panda (7 joints, shoulder 0.33 m above the base), which is less stretched at the same points. With the UR5e (6 joints, shoulder 0.16 m), the far high corners of the wide boxes are at the reach limit, where the tube takes 30–60 s to settle. Whether the arm itself oscillates there or the tube only settles slowly is not measured.
+The UR5e's URDF gives the Hand-E body and fingers collision meshes (`hand-e-collision.dae`, `finger_1-collision.dae`, `finger_2-collision.dae`). The top of the tube is anchored to the fingers and, with some tilts and positions (families 2, 5, 6 toward −y), it presses on these shapes. The push turns `wrist_3` (the joint that spins the gripper around its axis, so the gripper's position barely changes), which moves the tube, which pushes again: the tube never comes under the 0.1 mm threshold and the step waits 60 s.
 
-### Options
+**The Panda never had this contact.** In `franka_panda/panda.urdf`, the collision shapes of `panda_link8` and `panda_hand` are commented out and the fingers have none: the tube passed through the Panda's gripper. The contact came with the Hand-E's URDF.
 
-| Option | Change | Same as the paper |
+### Fix
+
+The three Hand-E `<collision>` blocks are commented out in `urdf/ur5e/ur5e_gripper.urdf`, as on the Panda (commit `3ebc250`). The visual meshes and masses are kept, and the tube still collides with the rest of the arm, the cube and the floor. The anchors still hold the tube: on the Panda they were also on fingers without collision shapes.
+
+### Why this fix
+
+| Option | Same as the paper | Removes the cause |
 |---|---|---|
-| **Narrow the long sides of the boxes** (chosen, values to measure) | generation configs, then regenerate the databases and retrain | almost: −y and +y shapes a bit less wide |
-| Lower the 60 s cap during training (e.g. 10–20 s) | config + one line | no: in the far corners the tube would be measured while still moving |
-| Move the robot base closer to the tube | `panda_robot.py`, start pose | yes, but everything must be redone |
+| **Remove the Hand-E collision shapes** (chosen) | yes: same as the Panda's URDF, tilts and boxes unchanged | yes |
+| Filter only the tube / Hand-E pair in the code (`setCollisionFilterPair` in `create_anchor_panda`, the tested variant) | yes | yes, and keeps the Hand-E's collision with the cube. Not chosen, to match the Panda's URDF |
+| Reduce the x tilt of families 2 and 6 to −0.40 | no | no: 20 s waits remain near −0.45 |
+| Narrow the boxes (the first plan) | no | no: families 2 and 6 failed even at 0.30 m |
 
-### Fix (in progress)
+### Result (kenobi)
 
-`check_family_reach.py --mode search` tries each long side (over 0.30 m) at its original width, then 0.45, 0.40, 0.35 and 0.30 m, testing the two **top** corners of that side (the most stretched points), and keeps the widest width whose corners are reached with no IK or joint-limit refusal and settle in **under 15 s**. The proposed widths will be written into the three `generate_db/with_orientation` configs, keeping each box's shape (long on its tilt's side); then regenerate the databases, retrain Agent<sub>o</sub> and Agent<sub>p</sub>.
+- Probe at the same family 2 point: about 1 min 13 s, as on the Panda (2 min 20 s before).
+- Search on families 2 and 6: every side at its original width, in 1 min 16 s.
+- **Search on all 8 families: every side at its original width** (families 2 and 6 at −0.48 / −0.40 m, family 5 at −0.40 m), in 4 min (the corners run took 28 min before).
 
-**To fill in after the search:** proposed widths per family and side, the new training speed.
+No change in the generation configs. The tilts of problem 5 (−0.35 in 2 families) are kept: that was a different problem, tilts refused by the IK.
 
-### Limits of the measurement
+**To fill in:** the new Agent<sub>p</sub> training speed (`grep -c 'elapsed=0:01:0' /tmp/agent_p_max.txt` must stay near 0).
 
-One run per point, timed in real seconds (the simulation runs in a thread, so a loaded machine makes waits longer), and only the top corners are tested: a small slow area between tested points could be missed. The training logs (`grep -c 'elapsed=0:01:0' /tmp/agent_p_max.txt`) are the final check.
+### Consequences
+
+The three databases were generated with the contact, so the tube shapes near the Hand-E may differ: regenerate them, retrain Agent<sub>o</sub>, then train Agent<sub>p</sub>.
+
+### Limits
+
+One run per point, timed in real seconds; the search tests only the top corners of each long side. The training logs are the final check.
 
 ---
 
@@ -428,6 +484,6 @@ One run per point, timed in real seconds (the simulation runs in a thread, so a 
 | **The generator saves goals even when the move was refused** (`database_frite.py`, `write_floats_with_gripper_pos`) | It would save a target next to the tube shape from wherever the arm actually is. With 0 refusals now, it no longer happens in tests, but nothing prevents it | Skip the goal, or save the real `ee_pose`, when the move is refused |
 | **Regenerate every `db.txt`, then retrain Agent<sub>o</sub> and Agent<sub>p</sub>** | Every shipped database and every trained model comes from the Panda | After the points above |
 | **Motor force** hard-coded at 500 in `panda_robot.py`; `joint_motor_control_force` in the configs is read but never used | No effect measured (problem 3) | Use the config value if the motors are ever tuned |
-| **Some corners of the position boxes** are out of reach or at the reach limit | Measured again with the new tilts (problem 9): a few corners are refused safely; the far high corners are reached but slow | Narrow the boxes (problem 9). If too much is lost, move the robot base closer (option 3 of problem 5) |
+| **Orientation drift during a move**: up to 9.3° at a family 6 corner (−y side, 0.40 m) in the search with the fix, against 1.8° for family 2 | The move keeps the orientation, so the gripper should not turn; does not block (point reached, 1.6 s wait) | Check the `max_drift_deg` column of `family_reach_search.csv` per family |
 | **ROS path** (`test_real`) is still written for the real Panda (`panda_link0`) | Only used with the real robot | Leave until a real UR5e is used |
 | `ik_dh.py` (Panda) is still in the repo, unused | Only useful to switch back to the Panda | Keep |
