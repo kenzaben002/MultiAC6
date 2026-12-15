@@ -188,6 +188,31 @@ class EpisodeLoggerCallback(BaseCallback):
 			f.close()
 
 
+def resolve_n_envs(ddpg_config, cli_n_envs, gui=False):
+	"""Number of parallel envs: --n_envs N from the command line wins over "ddpg": {"n_envs"}.
+
+	--n_envs N works like the old `mpirun -n N`: n_episodes is then per env, and
+	gradient_steps is set to N so each transition still gets one update (Annex A.4, point 2).
+	The GUI shows one simulation, so it forces 1 env, and then 1 update per transition.
+	"""
+	n_envs = cli_n_envs if cli_n_envs is not None else ddpg_config.get("n_envs", 1)
+	if gui and n_envs > 1:
+		print("GUI mode : force ddpg_n_envs = 1 and ddpg_gradient_steps = 1")
+		n_envs = 1
+		ddpg_config["gradient_steps"] = 1
+	elif cli_n_envs is not None:
+		ddpg_config["gradient_steps"] = n_envs
+	ddpg_config["n_envs"] = n_envs
+	return n_envs
+
+
+def warn_if_buffer_too_small(ddpg_config, n_episodes, n_steps, n_envs):
+	# the old ranks never dropped a transition, so the shared buffer should hold them all (Annex A.4, point 3)
+	n_transitions = n_episodes * n_steps * n_envs
+	if ddpg_config["max_memory_size"] < n_transitions:
+		print("WARNING : max_memory_size = {} < {} transitions of this training, the oldest will be dropped".format(ddpg_config["max_memory_size"], n_transitions))
+
+
 def make_action_noise(num_actions, n_envs):
 	# same OU noise as the old utils.OUNoise (mu=0, theta=0.15, sigma=0.3)
 	noise = OrnsteinUhlenbeckActionNoise(mean=np.zeros(num_actions), sigma=0.3 * np.ones(num_actions), theta=0.15, dt=1.0)

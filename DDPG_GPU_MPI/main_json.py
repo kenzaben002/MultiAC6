@@ -32,7 +32,7 @@ from datetime import datetime
 import pybullet as p
 
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
-from sbx_utils import BulletEnvAdapter, EpisodeLoggerCallback, make_ddpg, load_ddpg, save_model, predict
+from sbx_utils import BulletEnvAdapter, EpisodeLoggerCallback, make_ddpg, load_ddpg, save_model, predict, resolve_n_envs, warn_if_buffer_too_small
 
 import gym_panda_frite
 from database_frite import Database_Frite
@@ -49,6 +49,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--mode', default='train', type=str) # mode = 'train' or 'test' or 'test_real' or 'generate_db'
 parser.add_argument('--gui', default=False, type=bool) # use gui to see graphic results
 parser.add_argument('--config_file', default='./configs/default/default.json', type=str)
+parser.add_argument('--n_envs', default=None, type=int) # parallel envs for training, like mpirun -n N (overrides "ddpg": {"n_envs"}, sets gradient_steps = N)
 
 args = parser.parse_args()
 
@@ -111,17 +112,15 @@ def main():
 	ddpg_max_memory_size = ddpg_config["max_memory_size"]
 	ddpg_batch_size = ddpg_config["batch_size"]
 	ddpg_log_interval = ddpg_config["log_interval"]
-	# number of simulations trained in parallel (replaces the MPI ranks), optional in config
-	ddpg_n_envs = ddpg_config.get("n_envs", 1)
-	if args.gui and ddpg_n_envs > 1:
-		print("GUI mode : force ddpg_n_envs = 1")
-		ddpg_n_envs = 1
+	# number of simulations trained in parallel (replaces the MPI ranks) : --n_envs, else config, else 1
+	ddpg_n_envs = resolve_n_envs(ddpg_config, args.n_envs, gui=args.gui)
 
 	print("** DDPG (sbx) PARAMETERS **")
 	print("ddpg_batch_size = {}".format(ddpg_batch_size))
 	print("ddpg_max_memory_size = {}".format(ddpg_max_memory_size))
 	print("ddpg_log_interval = {}".format(ddpg_log_interval))
 	print("ddpg_n_envs = {}".format(ddpg_n_envs))
+	print("ddpg_gradient_steps = {}".format(ddpg_config.get("gradient_steps", 1)))
 
 	log_name = json_decoder.config_data["log"]["name"]
 	database_name = json_decoder.config_data["database"]["name"]
@@ -297,7 +296,9 @@ def main():
 		file_log.write("n_steps = {}\n".format(n_steps))
 		file_log.write("ddpg_load = {}\n".format(ddpg_load))
 		file_log.write("ddpg_n_envs = {}\n".format(ddpg_n_envs))
+		file_log.write("ddpg_gradient_steps = {}\n".format(ddpg_config.get("gradient_steps", 1)))
 		file_log.flush()
+		warn_if_buffer_too_small(ddpg_config, n_episodes, n_steps, ddpg_n_envs)
 
 		# One pybullet simulation per env. pybullet uses a global client per process,
 		# so with several envs each one must run in its own process (SubprocVecEnv).
