@@ -16,6 +16,7 @@ All tests were run on kenobi, from `DDPG_GPU_MPI/`, without a screen (over SSH).
 | 6 | Are the tube's finger anchors (tuned for the Panda) right for the Hand-E? | PyBullet ignores the anchor offset for this tube: each node is glued where it already is | None needed | Checked with pictures and measurements |
 | 7 | The tube is not between the fingers: they sit on top of it | The fingers started **closed**: in this URDF 0 = open and 0.025 = closed, the opposite of what the code assumed | `GRIPPER_OPEN` and `GRIPPER_CLOSE` swapped in `panda_robot.py` | Fixed (commit `adab3ce`), checked on kenobi |
 | 8 | The tilt step ran the IK result without checking it | Pre-existing gap (also in the Panda code); with the UR5e an unreachable tilt swung the arm and tube (problem 5) | Same 1 cm + joint-limit check as normal moves; the tilt is refused and logged as `TILT REFUSED` | Fixed (commit `4c71656`), checked on kenobi |
+| 9 | Agent<sub>p</sub> training about 15× too slow (≈45 s per step) | The far, high corners of the position boxes (unchanged from the Panda) are at the UR5e's reach limit: the tube takes 30–60 s to settle there, and the 32 envs wait for the slowest | Narrow the long sides of the boxes; widths measured with `check_family_reach.py --mode search` | In progress: search running on kenobi |
 
 Open points are at the end.
 
@@ -350,6 +351,76 @@ It must be 0. If it isn't, reduce that family's tilt in the config (as in proble
 
 ---
 
+## 9. Slow training: box corners at the reach limit
+
+### What a family's box is
+
+Each family (problem 5) has a tilt **and** a position box. At the start of an episode the gripper tilts; then, with that tilt held (Agent<sub>p</sub> moves in x, y, z only), the agent may move the gripper anywhere in the box. The boxes are relative to the start pose `[0.554, 0, 0.521]`, go down 0.31 m, and are **asymmetric**: each one is long on the side its tilt sends the tube (for example family `x_rot=0.5, y_rot=0`: from −0.24 to **+0.50** m sideways), to get large deformations. The tilts were changed in problem 5; **the boxes are unchanged from the Panda configs** (`git show main:` gives the same values).
+
+### Symptom
+
+First Agent<sub>p</sub> training (`reward_max`, 32 envs) on kenobi: no round finished after 50 min. From `/tmp/agent_p_max.txt`, after about 1 h:
+
+| | Value |
+|---|---|
+| Env steps done (all envs) | 2356, about 74 per env: **≈45 s per step** |
+| Waits under 2 s / 2–10 s / 10–59 s / at the 60 s cap | 1835 / 395 / 67 / **59** |
+| Errors, explosions | 0 |
+| Envs with most 60 s waits | 28 (18), 31 (12), 13 (11), 25 (8) |
+
+At that speed, 100 rounds × 300 steps would take about 15 days (the paper: about 2.5 days).
+
+### Why a few slow envs slow everything
+
+`wait_until_frite_deform_ended` waits until the tube stops moving, with a 60 s cap. The 32 envs step **together**: sbx sends 32 actions and waits for all 32 results. So one env at the cap holds the other 31 for 60 s. Only 2.5% of env-steps hit the cap, but almost every shared step contains one.
+
+The old MPI code did the same: after each step every rank called `agent.update()`, whose `sync_grads` is a blocking MPI `Allreduce` (`utils.py`), so the ranks waited for each other at every step too. The slowdown is not caused by sbx; with the Panda, long waits must have been rare.
+
+### Investigation
+
+1. **Env logs** (`log_env_rank*.txt`): no `TILT REFUSED`; `OUT OF BOX` as frequent in fast envs as in slow ones. The box limits logged at each episode (`UPDATE ENV BOX POS SPACE`) show that the 2 slowest envs (28, 31) had family `x_rot=−0.5, y_rot=0`, whose box goes to **−0.48 m** sideways, while the reduced family `x_rot=0, y_rot=−0.35` ran on rank 0 without any 60 s wait. So the problem-5 families are not the cause.
+2. **`check_family_reach.py`** (new, offline, 1 core): for each family, start an episode as in training, tilt, then move toward each corner of the box in training-sized steps with the training's IK and checks, and time the tube's settling. Result on the 64 corners (first run, `--mode corners`, 28 min):
+
+| Corner | Distance from the shoulder (0.16 m above the base) | Longest wait |
+|---|---|---|
+| family 1, front, low | 0.64 m | 5 s |
+| families 5, 6, far side, low | 0.73 m | 4–8 s |
+| family 8, far side, top | 0.79 m | 29 s |
+| family 5, far side, top | 0.81 m | 47.5 s |
+| family 6, far side, top | 0.81 m | **60 s** |
+| family 2, far side, top | 0.84 m | **60 s** |
+
+   - All 8 tilts applied without trouble.
+   - The slowest corners (47.5–60 s) are all **far to the side (0.40–0.48 m) and high**: 0.79–0.84 m from the shoulder, for about 0.85 m of reach. The arm gets there (no refusal), almost straight, and the tube keeps moving.
+   - Waits of 20–32 s also appeared at 3 low corners (families 7 and 8), but in that run the gripper was stopped at the box edge before reaching them (see the last point): to check again.
+   - Corners as far sideways but low stay fast: it is the 3D distance from the shoulder that matters.
+   - A few corners are really out of reach (IK error 6.6 cm and 34 cm): those moves are refused by the safety check and cost no time.
+   - In that first run, points exactly on the box edge were refused by the box check (the IK lands about 1 mm outside) and the script stopped short of them; points now sit 1 cm inside the box.
+
+### Cause
+
+The boxes were drawn for the Panda (7 joints, shoulder 0.33 m above the base), which is less stretched at the same points. With the UR5e (6 joints, shoulder 0.16 m), the far high corners of the wide boxes are at the reach limit, where the tube takes 30–60 s to settle. Whether the arm itself oscillates there or the tube only settles slowly is not measured.
+
+### Options
+
+| Option | Change | Same as the paper |
+|---|---|---|
+| **Narrow the long sides of the boxes** (chosen, values to measure) | generation configs, then regenerate the databases and retrain | almost: −y and +y shapes a bit less wide |
+| Lower the 60 s cap during training (e.g. 10–20 s) | config + one line | no: in the far corners the tube would be measured while still moving |
+| Move the robot base closer to the tube | `panda_robot.py`, start pose | yes, but everything must be redone |
+
+### Fix (in progress)
+
+`check_family_reach.py --mode search` tries each long side (over 0.30 m) at its original width, then 0.45, 0.40, 0.35 and 0.30 m, testing the two **top** corners of that side (the most stretched points), and keeps the widest width whose corners are reached with no IK or joint-limit refusal and settle in **under 15 s**. The proposed widths will be written into the three `generate_db/with_orientation` configs, keeping each box's shape (long on its tilt's side); then regenerate the databases, retrain Agent<sub>o</sub> and Agent<sub>p</sub>.
+
+**To fill in after the search:** proposed widths per family and side, the new training speed.
+
+### Limits of the measurement
+
+One run per point, timed in real seconds (the simulation runs in a thread, so a loaded machine makes waits longer), and only the top corners are tested: a small slow area between tested points could be missed. The training logs (`grep -c 'elapsed=0:01:0' /tmp/agent_p_max.txt`) are the final check.
+
+---
+
 ## Open points
 
 | Point | Why it matters | Suggested fix |
@@ -357,6 +428,6 @@ It must be 0. If it isn't, reduce that family's tilt in the config (as in proble
 | **The generator saves goals even when the move was refused** (`database_frite.py`, `write_floats_with_gripper_pos`) | It would save a target next to the tube shape from wherever the arm actually is. With 0 refusals now, it no longer happens in tests, but nothing prevents it | Skip the goal, or save the real `ee_pose`, when the move is refused |
 | **Regenerate every `db.txt`, then retrain Agent<sub>o</sub> and Agent<sub>p</sub>** | Every shipped database and every trained model comes from the Panda | After the points above |
 | **Motor force** hard-coded at 500 in `panda_robot.py`; `joint_motor_control_force` in the configs is read but never used | No effect measured (problem 3) | Use the config value if the motors are ever tuned |
-| **Some corners of the large `pos_space`** may be out of reach | Measured before the tilt change: about 27% of 405 sampled box corners × tilts. Those moves are refused safely, but the agent can't go there | Measure again with the new tilts. If it's too many, move the robot base closer (option 3 of problem 5) |
+| **Some corners of the position boxes** are out of reach or at the reach limit | Measured again with the new tilts (problem 9): a few corners are refused safely; the far high corners are reached but slow | Narrow the boxes (problem 9). If too much is lost, move the robot base closer (option 3 of problem 5) |
 | **ROS path** (`test_real`) is still written for the real Panda (`panda_link0`) | Only used with the real robot | Leave until a real UR5e is used |
 | `ik_dh.py` (Panda) is still in the repo, unused | Only useful to switch back to the Panda | Keep |
