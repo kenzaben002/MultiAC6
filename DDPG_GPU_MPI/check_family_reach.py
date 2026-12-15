@@ -29,6 +29,12 @@ IK error, orientation drift and the tube settle times.
       1 cm of each robot link), with snapshots every 10 s (rendered without a screen) in
       --images (default ./probe_f<family>_<robot>/). To see why the tube does not settle.
 
+  --mode diagnose: same family and point as probe, run several times with one change each time,
+      to find what makes the tube settle: baseline; fingers free (no motor); fingers held open
+      (position motor, force 130 = URDF effort); fingers locked (force 2000); no collision between
+      the tube and the Hand-E; arm motors 10x stronger; smaller x tilts (--diag_tilts). For each:
+      training waits, tube movement after --watch s, fastest joint (name), finger travel, contacts.
+
   --x_rot / --y_rot (any mode): replace the tilt of the tested families, to try another tilt
       (for example --families 2 6 --x_rot -0.35). The box is kept.
 
@@ -43,6 +49,7 @@ Run from DDPG_GPU_MPI (1 CPU core):
   python check_family_reach.py --mode search --families 2 5 6
   python check_family_reach.py --mode search --families 2 6 --x_rot -0.35
   python check_family_reach.py --mode probe --family 2 --target 0.414 -0.29 0.511
+  python check_family_reach.py --mode diagnose --family 2 --target 0.414 -0.29 0.511   # about 15 min
 """
 
 import os
@@ -66,7 +73,7 @@ from json_decoder import JsonDecoder
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--config_file', default='./trains_tests/simulation/train/Agent_p/reward_max/config.json', type=str)
-parser.add_argument('--mode', default='corners', choices=['corners', 'search', 'probe'])
+parser.add_argument('--mode', default='corners', choices=['corners', 'search', 'probe', 'diagnose'])
 parser.add_argument('--families', nargs='*', type=int, default=None, help='family numbers to test (1..8, order of db.txt); default all')
 parser.add_argument('--grid', default=2, type=int, help='corners mode: points per axis, 2 = the 8 corners, 3 = 27 points')
 parser.add_argument('--margin', default=0.01, type=float, help='m: points are moved this far inside the box')
@@ -76,10 +83,12 @@ parser.add_argument('--ok_wait', default=15.0, type=float, help='search mode: an
 parser.add_argument('--max_steps', default=40, type=int, help='max moves toward one point')
 parser.add_argument('--x_rot', default=None, type=float, help='replace the x tilt of the tested families (rad)')
 parser.add_argument('--y_rot', default=None, type=float, help='replace the y tilt of the tested families (rad)')
-parser.add_argument('--family', default=2, type=int, help='probe mode: family number')
-parser.add_argument('--target', nargs=3, type=float, default=None, help='probe mode: world point x y z (default: back top corner of the -y side, 1 cm inside)')
+parser.add_argument('--family', default=2, type=int, help='probe and diagnose modes: family number')
+parser.add_argument('--target', nargs=3, type=float, default=None, help='probe and diagnose modes: world point x y z (default: back top corner of the -y side, 1 cm inside)')
 parser.add_argument('--probe_time', default=60.0, type=float, help='probe mode: seconds to watch after arriving')
 parser.add_argument('--images', default=None, type=str, help='probe mode: folder for the snapshots')
+parser.add_argument('--watch', default=20.0, type=float, help='diagnose mode: seconds to watch after arrival, per variant')
+parser.add_argument('--diag_tilts', nargs='*', type=float, default=[-0.45, -0.40, -0.35], help='diagnose mode: x tilts to try (rad)')
 parser.add_argument('--out', default=None, type=str, help='csv file (default ./family_reach_<mode>.csv)')
 args = parser.parse_args()
 
@@ -158,9 +167,17 @@ def move_step(env, target):
 	return status, ik_err, elapsed.total_seconds()
 
 
-def run_point(env, fam, k, target):
-	"""Start an episode of family k and move toward target. Returns one result row."""
-	tilt_ok, _ = apply_family(env, fam)
+def run_point(env, fam, k, target, setup=None):
+	"""Start an episode of family k and move toward target. Returns one result row.
+	setup(env), if given, is called right after the reset (diagnose mode: change one thing in the scene)."""
+	if setup is not None:
+		env.set_env_with_frite_parameters(fam)
+		env.reset_env_bullet()
+		env.set_env_with_frite_parameters(fam)
+		setup(env)
+		tilt_ok = env.go_to_gripper_orientation_bullet() is not False
+	else:
+		tilt_ok, _ = apply_family(env, fam)
 	_, q0 = env.panda_arm.ee_pose(to_euler=False)
 
 	statuses, ik_errs, waits, drift = [], [], [], 0.0
@@ -420,6 +437,125 @@ def mode_probe(env, families):
 	return rows
 
 
+# ------------------------------------------------------------------------------- diagnose mode
+
+HAND_LINKS = ['hand_e_link', 'hande_left_finger', 'hande_right_finger']
+
+
+def finger_ids(env):
+	if hasattr(env.panda_arm, '_finger_joint_ids'):
+		return list(env.panda_arm._finger_joint_ids)
+	return [10, 11]   # Panda code before the UR5e switch: hard-coded finger joints
+
+
+def setup_hold_fingers(force, gain):
+	"""Hold the fingers where they are (open, as after the reset) with a position motor."""
+	def setup(env):
+		for j in finger_ids(env):
+			pos = p.getJointState(env.panda_id, j)[0]
+			p.setJointMotorControl2(env.panda_id, j, p.POSITION_CONTROL, targetPosition=pos, positionGain=gain, force=force)
+	return setup
+
+
+def setup_free_fingers(env):
+	"""Turn off the default motor of the fingers: nothing holds them."""
+	for j in finger_ids(env):
+		p.setJointMotorControl2(env.panda_id, j, p.VELOCITY_CONTROL, targetVelocity=0, force=0)
+
+
+def setup_no_hand_collision(env):
+	"""No collision between the tube and the gripper links (the anchors are kept)."""
+	names = {v: k for k, v in link_names(env.panda_id).items()}
+	for n in HAND_LINKS:
+		if n in names:
+			p.setCollisionFilterPair(env.frite_id, env.panda_id, -1, names[n], 0)
+
+
+def setup_strong_arm(env):
+	"""Arm motors 10x stronger (500 -> 5000)."""
+	env.panda_arm._l_forces = np.float32(np.array([5000.0] * len(env.panda_arm._l_forces)))
+
+
+def watch(env, seconds, dt=0.25):
+	"""After arrival: per-joint top speed, finger travel, tube movement and robot contacts."""
+	names = link_names(env.panda_id)
+	jnames = {i: p.getJointInfo(env.panda_id, i)[1].decode() for i in range(p.getNumJoints(env.panda_id))}
+	movable = [i for i in jnames if p.getJointInfo(env.panda_id, i)[2] != p.JOINT_FIXED]
+	fingers = [j for j in finger_ids(env) if j in movable]
+	top = {i: 0.0 for i in movable}
+	fpos = {j: [] for j in fingers}
+	tracked = [i[0] for i in env.id_frite_to_follow]
+	prev = tube_nodes(env)
+	moves, touching, n = [], 0, 0
+	t0 = time.time()
+	while time.time() - t0 < seconds:
+		time.sleep(dt)
+		for i in movable:
+			top[i] = max(top[i], abs(p.getJointState(env.panda_id, i)[1]))
+		for j in fingers:
+			fpos[j].append(p.getJointState(env.panda_id, j)[0])
+		nodes = tube_nodes(env)
+		moves.append(1000 * float(np.max(np.linalg.norm(nodes[tracked] - prev[tracked], axis=1))))
+		prev = nodes
+		touching += any(k.startswith('robot/') for k in contacts(env, names))
+		n += 1
+	fast = max(top, key=top.get)
+	half = moves[len(moves) // 2:]
+	return dict(
+		fastest_joint=jnames[fast], fastest_speed=round(top[fast], 4),
+		arm_top_speed=round(max([top[i] for i in movable if i not in fingers], default=0.0), 4),
+		finger_top_speed=round(max([top[j] for j in fingers], default=0.0), 4),
+		finger_travel_mm=round(max([1000 * (max(v) - min(v)) for v in fpos.values() if v], default=0.0), 3),
+		tube_move_end_mm=round(float(np.median(half)), 3), tube_move_max_mm=round(max(moves), 3),
+		touch_samples="{}/{}".format(touching, n))
+
+
+def mode_diagnose(env, families):
+	"""Same family, same point, one change at a time: which change makes the tube settle?"""
+	k = args.family
+	fam = families[k - 1]
+	apply_family(env, fam)
+	low, high = inner_box(env)
+	target = np.array(args.target, dtype=float) if args.target is not None else np.array([low[X], low[Y], high[Z]])
+	robot = robot_name(env)
+
+	variants = [('baseline', fam, None),
+				('fingers_free', fam, setup_free_fingers),
+				('fingers_held', fam, setup_hold_fingers(force=130.0, gain=0.1)),
+				('fingers_locked', fam, setup_hold_fingers(force=2000.0, gain=1.0)),
+				('no_hand_collision', fam, setup_no_hand_collision),
+				('strong_arm', fam, setup_strong_arm)]
+	for x in args.diag_tilts:
+		f2 = list(fam)
+		f2[4] = x
+		variants.append(('x_rot {:+.2f}'.format(x), f2, None))
+
+	print("\n=== diagnose: {} family {} tilt ({:+.2f},{:+.2f}) target [{:.3f} {:+.3f} {:.3f}], watch {:.0f} s after arrival".format(
+		robot, k, fam[4], fam[5], target[X], target[Y], target[Z], args.watch), flush=True)
+	rows = []
+	for name, f, setup in variants:
+		t0 = time.time()
+		row = run_point(env, f, k, target, setup=setup)
+		row.update(watch(env, args.watch))
+		row = dict(variant=name, **row)
+		rows.append(row)
+		print("  {:18s} reached={} wait max={:4.1f} s mean={:4.1f} s at_cap={} | tube end={:6.3f} mm max={:6.3f} mm | "
+			  "fastest {} {:.3f} (arm {:.3f}, fingers {:.3f}, finger travel {:.2f} mm) | touching {}   [{:.0f} s]".format(
+			name, 'yes' if row['reached'] else 'NO ', row['max_wait_s'], row['mean_wait_s'], row['waits_at_cap'],
+			row['tube_move_end_mm'], row['tube_move_max_mm'], row['fastest_joint'], row['fastest_speed'],
+			row['arm_top_speed'], row['finger_top_speed'], row['finger_travel_mm'], row['touch_samples'], time.time() - t0), flush=True)
+
+	print("\n=== DIAGNOSE SUMMARY (settles = the tube stops: training waits under {:.0f} s)".format(args.ok_wait))
+	print("variant             max_wait_s  at_cap  tube_end_mm  fastest_joint                 speed   touching  settles")
+	for r in rows:
+		print("{:18s}  {:10.1f}  {:6d}  {:11.3f}  {:28s}  {:6.3f}  {:8s}  {}".format(
+			r['variant'], r['max_wait_s'], r['waits_at_cap'], r['tube_move_end_mm'], r['fastest_joint'],
+			r['fastest_speed'], r['touch_samples'], 'yes' if r['max_wait_s'] < args.ok_wait else 'NO'))
+	print("Read: a variant that settles while the baseline does not points to the cause it changes.\n"
+		  "no_hand_collision: if 'touching' does not drop, PyBullet ignored the filter for the soft body (no conclusion).")
+	return rows
+
+
 def main():
 	json_decoder = JsonDecoder(args.config_file)
 	families = read_families(json_decoder.config_dir_name + json_decoder.config_data["database"]["name"])
@@ -440,8 +576,10 @@ def main():
 		rows = mode_corners(env, families, selected)
 	elif args.mode == 'search':
 		rows = mode_search(env, families, selected)
-	else:
+	elif args.mode == 'probe':
 		rows = mode_probe(env, families)
+	else:
+		rows = mode_diagnose(env, families)
 
 	with open(out, 'w', newline='') as f:
 		w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
