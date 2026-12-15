@@ -24,6 +24,14 @@ IK error, orientation drift and the tube settle times.
       An extent passes if both corners are reached with no ik / joint-limit refusal and
       every wait stays under --ok_wait seconds. The widest passing extent is the proposal.
 
+  --mode probe: move to one point (--family, --target), then watch for --probe_time seconds:
+      gripper and tube motion, joint speeds, what the tube touches (contacts and nodes within
+      1 cm of each robot link), with snapshots every 10 s (rendered without a screen) in
+      --images (default ./probe_f<family>_<robot>/). To see why the tube does not settle.
+
+  --x_rot / --y_rot (any mode): replace the tilt of the tested families, to try another tilt
+      (for example --families 2 6 --x_rot -0.35). The box is kept.
+
 Works on the UR5e code and on the Panda code before the switch (commit ef6f5c6), to compare both robots.
 
 Nothing is trained and no config or database is changed. The env writes its log to
@@ -33,6 +41,8 @@ Run from DDPG_GPU_MPI (1 CPU core):
   python check_family_reach.py                      # corners, about 30 min
   python check_family_reach.py --mode search        # proposal per family, about 1 to 2 h
   python check_family_reach.py --mode search --families 2 5 6
+  python check_family_reach.py --mode search --families 2 6 --x_rot -0.35
+  python check_family_reach.py --mode probe --family 2 --target 0.414 -0.29 0.511
 """
 
 import os
@@ -47,6 +57,7 @@ from itertools import product
 
 import gym
 import numpy as np
+import pybullet as p
 
 import gym_panda_frite
 from database_frite import Database_Frite
@@ -55,7 +66,7 @@ from json_decoder import JsonDecoder
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--config_file', default='./trains_tests/simulation/train/Agent_p/reward_max/config.json', type=str)
-parser.add_argument('--mode', default='corners', choices=['corners', 'search'])
+parser.add_argument('--mode', default='corners', choices=['corners', 'search', 'probe'])
 parser.add_argument('--families', nargs='*', type=int, default=None, help='family numbers to test (1..8, order of db.txt); default all')
 parser.add_argument('--grid', default=2, type=int, help='corners mode: points per axis, 2 = the 8 corners, 3 = 27 points')
 parser.add_argument('--margin', default=0.01, type=float, help='m: points are moved this far inside the box')
@@ -63,6 +74,12 @@ parser.add_argument('--extents', nargs='*', type=float, default=[0.45, 0.40, 0.3
 parser.add_argument('--min_side', default=0.30, type=float, help='search mode: sides at or under this lateral extent are not searched (m)')
 parser.add_argument('--ok_wait', default=15.0, type=float, help='search mode: an extent passes if every wait is under this (s)')
 parser.add_argument('--max_steps', default=40, type=int, help='max moves toward one point')
+parser.add_argument('--x_rot', default=None, type=float, help='replace the x tilt of the tested families (rad)')
+parser.add_argument('--y_rot', default=None, type=float, help='replace the y tilt of the tested families (rad)')
+parser.add_argument('--family', default=2, type=int, help='probe mode: family number')
+parser.add_argument('--target', nargs=3, type=float, default=None, help='probe mode: world point x y z (default: back top corner of the -y side, 1 cm inside)')
+parser.add_argument('--probe_time', default=60.0, type=float, help='probe mode: seconds to watch after arriving')
+parser.add_argument('--images', default=None, type=str, help='probe mode: folder for the snapshots')
 parser.add_argument('--out', default=None, type=str, help='csv file (default ./family_reach_<mode>.csv)')
 args = parser.parse_args()
 
@@ -82,7 +99,12 @@ def read_families(db_path):
 		for line in f:
 			v = line.split()
 			if len(v) > 9:
-				families.append([float(x) for x in v])
+				fam = [float(x) for x in v]
+				if args.x_rot is not None:
+					fam[4] = args.x_rot
+				if args.y_rot is not None:
+					fam[5] = args.y_rot
+				families.append(fam)
 	return families
 
 
@@ -258,6 +280,146 @@ def mode_search(env, families, selected):
 	return rows
 
 
+# ---------------------------------------------------------------------------------- probe mode
+
+def robot_name(env):
+	return 'ur5e' if hasattr(env.panda_arm, 'forward_K') else 'panda'
+
+
+def link_names(body):
+	names = {-1: p.getBodyInfo(body)[0].decode()}
+	for i in range(p.getNumJoints(body)):
+		names[i] = p.getJointInfo(body, i)[12].decode()
+	return names
+
+
+def save_png(path, width, height, rgba):
+	img = np.reshape(np.asarray(rgba, dtype=np.uint8), (height, width, 4))[:, :, :3]
+	try:
+		from PIL import Image
+		Image.fromarray(img).save(path)
+		return path
+	except ImportError:
+		pass
+	try:
+		import matplotlib
+		matplotlib.use('Agg')
+		import matplotlib.pyplot as plt
+		plt.imsave(path, img)
+		return path
+	except ImportError:
+		ppm = path[:-4] + '.ppm'
+		with open(ppm, 'wb') as f:
+			f.write(b'P6 %d %d 255\n' % (width, height))
+			f.write(img.tobytes())
+		return ppm
+
+
+VIEWS = [('front', 0, -15), ('side', 90, -15), ('top', 0, -89)]   # name, yaw, pitch (deg)
+
+
+def snapshot(folder, tag, center):
+	w, h = 640, 480
+	proj = p.computeProjectionMatrixFOV(fov=60, aspect=w / h, nearVal=0.05, farVal=5.0)
+	saved = []
+	for name, yaw, pitch in VIEWS:
+		view = p.computeViewMatrixFromYawPitchRoll(cameraTargetPosition=list(center), distance=1.4,
+			yaw=yaw, pitch=pitch, roll=0, upAxisIndex=2)
+		_, _, rgba, _, _ = p.getCameraImage(w, h, view, proj, renderer=p.ER_TINY_RENDERER)
+		saved.append(save_png(os.path.join(folder, '{}_{}.png'.format(tag, name)), w, h, rgba))
+	return saved
+
+
+def tube_nodes(env):
+	return np.asarray(p.getMeshData(env.frite_id, -1, flags=p.MESH_DATA_SIMULATION_MESH)[1], dtype=float)
+
+
+def near_links(env, nodes, names, margin=0.01):
+	"""Robot links with tube nodes within margin of their bounding box: {link name: node count}."""
+	out = {}
+	for link, name in names.items():
+		lo, hi = p.getAABB(env.panda_id, link)
+		lo, hi = np.asarray(lo) - margin, np.asarray(hi) + margin
+		n = int(np.sum(np.all((nodes >= lo) & (nodes <= hi), axis=1)))
+		if n:
+			out[name] = n
+	return out
+
+
+def contacts(env, names):
+	"""Contact points of the tube with other bodies (PyBullet may report none for soft bodies)."""
+	out = {}
+	bodies = {env.panda_id: 'robot', env.cube_id: 'cube', env.plane_id: 'floor', env.frite_id: 'tube'}
+	for c in p.getContactPoints(bodyA=env.frite_id):
+		b, link = c[2], c[4]
+		key = bodies.get(b, 'body{}'.format(b)) + ('/' + names.get(link, str(link)) if b == env.panda_id else '')
+		out[key] = out.get(key, 0) + 1
+	return out
+
+
+def mode_probe(env, families):
+	k = args.family
+	fam = families[k - 1]
+	apply_family(env, fam)
+	low, high = inner_box(env)
+	if args.target is not None:
+		target = np.array(args.target, dtype=float)
+	else:   # back top corner of the -y side, 1 cm inside
+		target = np.array([low[X], low[Y], high[Z]])
+	robot = robot_name(env)
+	folder = args.images or './probe_f{}_{}'.format(k, robot)
+	os.makedirs(folder, exist_ok=True)
+	print("\n=== probe: {} family {} tilt ({:+.2f},{:+.2f}) target [{:.3f} {:+.3f} {:.3f}]".format(
+		robot, k, fam[4], fam[5], target[X], target[Y], target[Z]), flush=True)
+
+	row = run_point(env, fam, k, target)
+	print_row(row, prefix="arrival: ")
+	names = link_names(env.panda_id)
+	movable = [i for i in range(p.getNumJoints(env.panda_id)) if p.getJointInfo(env.panda_id, i)[2] != p.JOINT_FIXED]
+	center = np.asarray(env.panda_arm.ee_pose(to_euler=False)[0]) - np.array([0.0, 0.0, 0.35])
+
+	rows, t0 = [], time.time()
+	nodes_prev = tube_nodes(env)
+	ee_first, _ = env.panda_arm.ee_pose(to_euler=False)
+	images = snapshot(folder, 't000', center)
+	next_img = 10.0
+	print("   t(s)  tube_move_mm  tracked_move_mm  gripper_move_mm  gripper_from_arrival_mm  max_joint_speed  near_links / contacts", flush=True)
+	ee_prev = ee_first
+	while time.time() - t0 < args.probe_time:
+		time.sleep(0.5)
+		t = time.time() - t0
+		nodes = tube_nodes(env)
+		ee, _ = env.panda_arm.ee_pose(to_euler=False)
+		tracked = [i[0] for i in env.id_frite_to_follow]
+		speeds = [abs(p.getJointState(env.panda_id, i)[1]) for i in movable]
+		r = dict(t_s=round(t, 1),
+			tube_move_mm=round(1000 * float(np.max(np.linalg.norm(nodes - nodes_prev, axis=1))), 3),
+			tracked_move_mm=round(1000 * float(np.max(np.linalg.norm(nodes[tracked] - nodes_prev[tracked], axis=1))), 3),
+			gripper_move_mm=round(1000 * float(np.linalg.norm(np.asarray(ee) - np.asarray(ee_prev))), 3),
+			gripper_from_arrival_mm=round(1000 * float(np.linalg.norm(np.asarray(ee) - np.asarray(ee_first))), 3),
+			max_joint_speed=round(max(speeds), 4),
+			near_links=" ".join("{}:{}".format(a, b) for a, b in sorted(near_links(env, nodes, names).items())),
+			contacts=" ".join("{}:{}".format(a, b) for a, b in sorted(contacts(env, names).items())))
+		rows.append(r)
+		nodes_prev, ee_prev = nodes, ee
+		if len(rows) % 4 == 1:
+			print("  {:5.1f}  {:12.3f}  {:15.3f}  {:15.3f}  {:23.3f}  {:15.4f}  {} / {}".format(
+				r['t_s'], r['tube_move_mm'], r['tracked_move_mm'], r['gripper_move_mm'], r['gripper_from_arrival_mm'],
+				r['max_joint_speed'], r['near_links'] or '-', r['contacts'] or '-'), flush=True)
+		if t >= next_img:
+			images += snapshot(folder, 't{:03d}'.format(int(round(t))), center)
+			next_img += 10.0
+
+	moves = [r['tracked_move_mm'] for r in rows]
+	print("\n=== probe summary ({} s): tracked nodes move per 0.5 s: first {:.3f} mm, last {:.3f} mm, max {:.3f} mm; "
+		"gripper drift since arrival {:.3f} mm; max joint speed {:.4f}".format(
+		args.probe_time, moves[0], moves[-1], max(moves), rows[-1]['gripper_from_arrival_mm'], max(r['max_joint_speed'] for r in rows)))
+	touched = sorted(set(x.split(':')[0] for r in rows for x in r['near_links'].split()))
+	print("robot links within 1 cm of the tube at some point: {}".format(", ".join(touched) or "none"))
+	print("snapshots ({}): {}".format(len(images), os.path.abspath(folder)))
+	return rows
+
+
 def main():
 	json_decoder = JsonDecoder(args.config_file)
 	families = read_families(json_decoder.config_dir_name + json_decoder.config_data["database"]["name"])
@@ -274,7 +436,12 @@ def main():
 		len(families), selected, args.mode, 100 * args.margin, env.max_vel * env.dt), flush=True)
 
 	start = datetime.now()
-	rows = mode_corners(env, families, selected) if args.mode == 'corners' else mode_search(env, families, selected)
+	if args.mode == 'corners':
+		rows = mode_corners(env, families, selected)
+	elif args.mode == 'search':
+		rows = mode_search(env, families, selected)
+	else:
+		rows = mode_probe(env, families)
 
 	with open(out, 'w', newline='') as f:
 		w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
