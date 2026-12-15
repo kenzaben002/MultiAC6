@@ -72,6 +72,7 @@ flowchart LR
 | `ddpg.py` | **Legacy.** Hand-written PyTorch `DDPGagent` (actor, critic, targets, replay memory, MPI gradient sync). The two main scripts no longer use it. | `models`, `utils`, `mpi4py`, `torch` | `main_box.py`, `main_test_database_json.py` |
 | `models.py` | **Legacy.** PyTorch `Actor` and `Critic`: two hidden layers of 256 units each with ReLU; tanh output for the actor. | `torch` | `ddpg.py` |
 | `utils.py` | **Legacy.** MPI `sync_networks` (broadcast parameters), `sync_grads` (all-reduce gradients), `OUNoise`, `Memory` (a deque replay buffer), `NormalizedEnv` (unused). | `mpi4py`, `torch` | `ddpg.py` |
+| `check_family_reach.py` | **New on this branch.** Offline check of the UR5e's reach in each tilt family's position box: starts an episode as in training, tilts, moves toward box corners in training-sized steps, and times the tube's settling. `--mode corners` (box corners) or `--mode search` (widest box side that stays fast). See `UR5E_CHANGES_LOG.md`, problem 9. | env, `database_frite`, `json_decoder` | you (CLI) |
 | `main_box.py` | **Legacy debug tool.** Tests whether the corners of the pose space are reachable by inverse kinematics (IK). Still imports `DDPGagent` and MPI. | old stack | you |
 | `main_test_database_json.py` | **Legacy.** Tests a trained Agent<sub>p</sub> on a database, with selection and trajectory logs. Not migrated: it still loads `actor.pth` and `critic.pth`. | old stack | you |
 
@@ -236,6 +237,8 @@ This places each simulated point where the real motion-capture marker sits, whic
 - `Environment` steps PyBullet in a background thread (`time_step_sleep` = 1 ms between calls, `numSubSteps` = `n_substeps` = 15).
 - After each action, `wait_until_frite_deform_ended()` polls the tracked nodes until they move less than 0.1 mm between polls, with a 60 s cap.
 - So **one RL step = one quasi-static move**: move the gripper, then wait for the tube to settle. The policy never sees transient dynamics, which also matches how the real robot is driven.
+- The cap is in **real seconds**, not simulated time, so a loaded machine makes waits longer.
+- With several envs, **each step waits for the slowest env**: sbx steps the 32 envs together (and the old MPI code synchronised the ranks at every update). One env at the 60 s cap holds all of them. Positions where the tube settles slowly therefore cost the whole training, not one env. See `UR5E_CHANGES_LOG.md`, problem 9.
 
 ---
 
@@ -713,7 +716,7 @@ A "natural" UR5e home pose puts the end effector somewhere else (about [0.49, 0.
 2. **Finger anchor offsets** (`[0.025, ∓0.01, −0.02]`) were tuned for the Panda's finger frames. Measured on 2026-12-14: PyBullet ignores them for this deformable tube (nodes are glued where they are), so they have no effect; the tube is attached straight, centred, with no twist. See `UR5E_CHANGES_LOG.md`, problem 6.
 3. **Gripper direction.** The first version had open = 0.025 and closed = 0.0, which was backwards: the robot started with its fingers closed on top of the tube. Checked in PyBullet: 0 = open, 0.025 = closed. Fixed (`UR5E_CHANGES_LOG.md`, problem 7).
 4. **Motor force** is still 500 on every joint, inherited from the Panda code. The real UR5e is rated 150 N·m (shoulder, elbow) and 28 N·m (wrists).
-5. **Reachability.** The UR5e reaches differently from the Panda. Some corners of `pos_space` or some `db.txt` targets may become unreachable. `main_box.py` tests the corners but is not migrated to sbx (section 9).
+5. **Reachability of the position boxes.** Each tilt family has a position box, unchanged from the Panda configs. With the UR5e, the far, high corners of the wide boxes (0.40–0.48 m sideways) are 0.79–0.84 m from the shoulder, at the reach limit: the arm gets there, but the tube takes 30–60 s to settle, and since every step waits for the slowest env (4.4), the first Agent<sub>p</sub> training ran at about 45 s per step (≈15 days). A few corners are out of reach and refused safely. Fix in progress: narrow the long sides of the boxes, widths measured with `check_family_reach.py --mode search`, then regenerate the databases and retrain. See `UR5E_CHANGES_LOG.md`, problem 9.
 6. **ROS path** (`test_real`) is still written for the real Panda (`panda_link0`, Panda joint states).
 7. **Two tilt families were out of reach** at the start pose (`y_rot = −0.5` with `x_rot = 0` or `0.5`); in the three `generate_db/with_orientation` configs they were reduced to `y_rot = −0.35`. See `UR5E_CHANGES_LOG.md`, problem 5.
 
