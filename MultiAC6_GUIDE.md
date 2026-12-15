@@ -54,7 +54,7 @@ flowchart LR
 
 | Path | Purpose |
 |---|---|
-| `README.md` | Paper abstract, install, and run commands. The commands still use `mpirun -n 32`, which is the pre-sbx workflow. |
+| `README.md` | Paper abstract, install, and run commands for this branch (`--n_envs` instead of `mpirun -n 32`). |
 | `requirements.txt` | Python dependencies. `sbx-rl`, `jax` and `gymnasium` were added on this branch. `torch` and `mpi4py` are still needed by the legacy scripts. |
 | `Images/` | README figures: framework diagram, video cover, demo image. |
 | `Additional_results/Table_I–III.png` | Extra result tables from the paper. |
@@ -167,7 +167,7 @@ cd DDPG_GPU_MPI
 python main_json.py --mode generate_db --config_file ./trains_tests/simulation/generate_db/with_orientation/small/config.json
 #    -> writes generate_db.txt; copy it into a run folder as db.txt
 
-# 1) train Agent_o (fast, no physics)
+# 1) train Agent_o (fast, no physics). No --n_envs: its config already holds the total, 1920 episodes
 python main_rotation_gripper.py --mode train --config_file ./trains_tests/simulation/train/Agent_o/config.json
 #    -> trains_tests/simulation/train/Agent_o/env_rotation_gripper/model.zip
 
@@ -176,8 +176,10 @@ mkdir -p ./trains_tests/simulation/train/Agent_p/reward_max/env_rotation_gripper
 cp ./trains_tests/simulation/train/Agent_o/env_rotation_gripper/model.zip \
    ./trains_tests/simulation/train/Agent_p/reward_max/env_rotation_gripper/
 
-# 3) train Agent_p (slow: soft-body physics). Parallel envs set by "ddpg": {"n_envs": N}
+# 3) train Agent_p (slow: soft-body physics). Parallel envs set by "ddpg": {"n_envs": N},
+#    or by --n_envs N on the command line, which replaces `mpirun -n N`
 #    n_episodes is the TOTAL with n_envs = 1, not per MPI rank as in the paper (Annex A.4, point 7)
+#    reward_max, reward_mean, reward_dtw, AC3 and AC6 have n_envs = 32 in their config
 python main_json.py --mode train --config_file ./trains_tests/simulation/train/Agent_p/reward_max/config.json
 
 # 4) copy both model.zip files into a test folder, then test in simulation
@@ -400,6 +402,7 @@ Paths are written as `section.key`.
 | `ddpg.batch_size`, `max_memory_size`, `log_interval`, `load` | Used by sbx. `load: true` resumes from `model.zip`. |
 | `ddpg.n_envs` | **New, optional (default 1).** Number of parallel simulations; replaces MPI ranks. With 1, `n_episodes` is the **total**, not per rank: see Annex A.4, point 7. |
 | `ddpg.gradient_steps` | **New, optional (default 1).** Gradient updates per env step. |
+| `--n_envs N` (command line) | **New, optional.** Overrides `ddpg.n_envs` and sets `gradient_steps = N`, like `mpirun -n N` did: `n_episodes` rounds of N episodes, one update per transition. Prints a warning if `max_memory_size` cannot hold all `n_episodes × n_steps × N` transitions. Works for `main_json.py` and `main_rotation_gripper.py`. |
 | `ddpg.cuda` | **Ignored by sbx.** JAX picks the GPU if `jax[cuda]` is installed. |
 | `database.name` | Usually `db.txt`. |
 | `database.frite_parameters.parameters_array` | Families of deformations for `generate_db` (material, initial rotation, boxes, `nb_random_goal`). |
@@ -426,7 +429,7 @@ For each family:
 | `simulation/generate_db/{with,without}_orientation/{small,medium,large}` | Database generation configs and their output `generate_db.txt`, for 3 workspace sizes, with and without initial gripper rotation. |
 | `simulation/train/Agent_o` | Agent<sub>o</sub> training (60 × 100, threshold 0.0524 rad). |
 | `simulation/train/Agent_p/reward_{max,mean,dtw}` | Agent<sub>p</sub> training with each reward (3D, orientation from_db). |
-| `simulation/train/AC3`, `AC6` | Single-agent baselines, 3-DOF and 6-DOF, no initial rotation. |
+| `simulation/train/AC3`, `AC6` | Single-agent baselines, 3-DOF and 6-DOF, no initial rotation. Same training settings as Agent<sub>p</sub> (100 × 32 episodes). |
 | `simulation/test/MultiAC6/{small,medium,large}_{0_03,0_05}` | MultiAC6 test (Agent<sub>o</sub> + Agent<sub>p</sub>), by workspace size and threshold (3 or 5 cm). |
 | `simulation/test/MultiAC6Star/reward_*/…` | Agent<sub>p</sub> with the **ground-truth** orientation from the db instead of Agent<sub>o</sub>; compares the 3 rewards. |
 | `simulation/test/AC3`, `AC6` | Baseline tests. |
@@ -515,7 +518,7 @@ These come from the switch itself. Check them before comparing new results with 
    - Old: for each step of all 32 ranks, there was 1 synchronised update with gradients summed over 32 × 128 samples.
    - New: for each vec-env step (n_envs transitions), there is 1 update on 128 samples from the shared buffer.
    - With n_envs = 32, the new code does **32× fewer gradient samples per transition**. To compensate, raise `gradient_steps` (for example to `n_envs`) or `batch_size`. Because Adam normalises the gradient scale, the old SUM behaved roughly like a mean, so it is the sample count that differs, not the learning rate.
-3. **One shared replay buffer** instead of 32 private buffers of 50k each. Total memory is now 50k transitions instead of 1.6M. Consider raising `max_memory_size` when n_envs is large.
+3. **One shared replay buffer** instead of 32 private buffers of 50k each. sbx keeps one buffer per model, and all envs write into it. The old ranks never filled their 50k (Agent<sub>p</sub>: 30,000 transitions per rank; Agent<sub>o</sub>: 6,000), so nothing was ever dropped. To keep that, the shared buffer must hold all the training's transitions: `max_memory_size` is **200,000** for Agent<sub>o</sub> (192,000 transitions) and **1,000,000** for Agent<sub>p</sub> (960,000). A 50k shared buffer would keep only the last ~5 rounds of Agent<sub>p</sub>. The scripts warn when the buffer is too small (point 7).
 4. **Truncation is handled correctly.** SB3 bootstraps from the final observation at a time-limit cut (`truncated`), and only `terminated` zeroes the future value. The old code gave the same result by never setting `done` at the step limit.
 5. **One critic output** instead of 3 identical ones. This should not matter for learning.
 6. **Learning starts** after `batch_size` transitions in the shared buffer (old: per rank).
@@ -527,17 +530,23 @@ These come from the switch itself. Check them before comparing new results with 
      | | `n_episodes` × 32, `n_envs = 1` | `n_envs = 32`, same `n_episodes` |
      |---|---|---|
      | Processes | 1 | 32 PyBullet copies (RAM, cores) |
-     | Updates | 1 per transition, as each old rank did | 1 per 32 transitions unless `gradient_steps` is raised (point 2) |
+     | Updates | 1 per transition, as each old rank did | 1 per 32 transitions unless `gradient_steps` is raised (point 2); `--n_envs 32` raises it for you |
      | Time | Sequential: about 8 min for Agent<sub>o</sub> | Parallel, if the cores are free |
 
-   - **Choice for Agent<sub>o</sub>:** `n_episodes` 60 → **1920** with `n_envs = 1`. It has no physics, so one process is fast, and it needs none of point 2's compensation.
+   - **Choice for Agent<sub>o</sub>:** `n_episodes` 60 → **1920** with `n_envs = 1`. Why not `n_envs = 32`:
+     - **No physics.** Its env is a few lines of numpy, so a step is almost free: 1920 episodes take about 8 min in one process. Agent<sub>p</sub> needs parallel envs because each PyBullet soft-body step is slow.
+     - **No speedup possible.** `main_rotation_gripper.py` uses `DummyVecEnv`, which runs all envs **in one process, one after the other**. 32 envs would do the same work in the same time.
+     - **No compensation needed.** With one env, sbx does 1 update per transition by default, as each old rank did. With 32 envs it needs `gradient_steps = 32` (point 2).
+     - Both ways give almost the same training (same data, same number of updates, same buffer); only the order of the episodes differs (32 interleaved or one after another). The choice is for simplicity, not results.
+     - **Do not add `--n_envs` for Agent<sub>o</sub>** with this config: 1920 is already the total, so `--n_envs 32` would give 1920 × 32 episodes. To use `--n_envs 32`, set `n_episodes` back to 60.
    - **Buffer:** raised `max_memory_size` from 50,000 to **200,000**. Each old rank kept its whole history (≤ 6,000 transitions in a 50k buffer). One 50k buffer for 192,000 transitions would drop the oldest ones; 200k keeps all of them, like the old code (point 3).
    - **Choice for Agent<sub>p</sub> (`train/Agent_p/reward_max`):** `n_envs` = **32**, `n_episodes` kept at **100**, `gradient_steps` = **32**, `max_memory_size` = **1,000,000**.
      - The callback stops after `n_episodes` rounds of `n_envs` episodes, so 100 × 32 = **3200 episodes**, the paper's amount.
      - Why parallel here and not for Agent<sub>o</sub>: 3200 episodes × 300 steps of soft-body physics in one process would take about 32× longer. kenobi has 128 cores and about 113 GB free, and each env uses about 1.1 GB, so 32 envs (≈ 35 GB) fit and leave cores for other users.
      - `gradient_steps = n_envs`: one vec-env step brings 32 transitions; 32 updates of 128 samples restore the old sample count per transition (point 2). The updates are cheap next to the physics.
      - Buffer: up to 3200 × 300 = 960,000 transitions; 1,000,000 keeps them all (old: 32 × 50,000 = 1.6M across the ranks, point 3).
-     - `reward_mean` and `reward_dtw` still have the old values (n_envs = 1): set them the same way before training them.
+     - `reward_mean`, `reward_dtw` and the baselines `AC3` and `AC6` use the same training settings (100 rounds × 32 envs, `gradient_steps` 32, 1M buffer, `load: false`), so the paper's comparisons (reward functions in Table II, AC3/AC6 "under the same conditions") differ only in what is compared. On `main`, `reward_dtw`, `AC3` and `AC6` had `n_episodes: 25` with `load: true` (perhaps 4 resumed runs of 25); they now train the paper's 100 episodes in one run. `--n_envs N` overrides `n_envs` and `gradient_steps` for one run.
+     - `--gui true` forces 1 env and `gradient_steps = 1`, so a GUI run still does 1 update per transition.
      - Check first with a short run (`n_episodes = 1` in a copy of the folder): it shows that the 32 envs start and how long one round takes; the full run takes about 100 × that.
 
 ### A.5 Reusing the shipped `.pth` weights
