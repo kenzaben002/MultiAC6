@@ -196,8 +196,11 @@ The `AC3` and `AC6` folders use the databases without initial rotation ('generat
 
 ```
 cd DDPG_GPU_MPI
-mpirun -n 32 python main_rotation_gripper.py --mode train --config_file './trains_tests/simulation/train/Agent_o/config.json'
+python main_rotation_gripper.py --mode train --config_file './trains_tests/simulation/train/Agent_o/config.json'
 ```
+
+<br>The original code ran `mpirun -n 32`: 32 processes ("ranks"), each doing `n_episodes` episodes, all training the same agent. This branch has no MPI: `n_episodes` is the <b>total</b> unless several envs run in parallel.
+<br>Agent<sub>o</sub> runs in one env with `n_episodes` = 1920 (= 60 × 32, the paper's amount, about 8 min). Its env has no physics and runs in a single process, so parallel envs would not make it faster. <b>Do not add `--n_envs`</b> here: it would multiply the 1920 episodes by N. See 'MultiAC6_GUIDE.md', Annex A.4, point 7.
 
 <br>The database used is a file named 'db.txt' in the directory './trains_tests/simulation/train/Agent_o'
 <br>The neural network weights of the Agent<sub>o</sub> will be saved in the directory './trains_tests/simulation/train/Agent_o/env_rotation_gripper'
@@ -206,8 +209,15 @@ mpirun -n 32 python main_rotation_gripper.py --mode train --config_file './train
 
 ```
 cd DDPG_GPU_MPI
-mpirun -n 32 python main_json.py --mode train --config_file './trains_tests/simulation/train/Agent_p/reward_max/config.json'
+python main_json.py --mode train --config_file './trains_tests/simulation/train/Agent_p/reward_max/config.json'
 ```
+
+<br>Agent<sub>p</sub> runs 32 PyBullet simulations in parallel, like the 32 MPI ranks: `reward_max/config.json` sets `"ddpg": {"n_envs": 32, "gradient_steps": 32, "max_memory_size": 1000000}`, so its 100 `n_episodes` give 100 × 32 = 3200 episodes. It needs about 35 GB of RAM and 32 free cores.
+<br>`--n_envs N` on the command line replaces `mpirun -n N`: it overrides the config's `n_envs` and sets `gradient_steps` to N (`n_episodes` is then per env, as it was per rank). `reward_mean` and `reward_dtw` (the paper's reward comparison) and the `AC3` and `AC6` baselines have the same training settings as `reward_max`. For example, on a machine with fewer cores (the script prints a warning if the buffer cannot hold all the transitions):
+```
+python main_json.py --mode train --n_envs 16 --config_file './trains_tests/simulation/train/Agent_p/reward_max/config.json'
+```
+<br>`--gui true` forces 1 env (and `gradient_steps` = 1).
 
 <br>The database used is a file named 'db.txt' in the directory './trains_tests/simulation/train/Agent_p/reward_max'
 <br>The neural network weights will be saved in the directory './trains_tests/simulation/train/Agent_p/reward_max/env_panda'
