@@ -328,13 +328,13 @@ sequenceDiagram
     AD->>W: reset_bullet()
     W->>E: sample target, set params, Agent_o orientation
     W-->>AD: obs, initial_error
-    loop until done / n_steps / exploded
+    loop until n_steps / exploded (done does not stop it)
       SBX->>AD: step(actor(obs) + OU noise)
       AD->>W: step_bullet(a)
       W->>E: IK move, wait for the tube to settle
       W-->>AD: obs, −max d, done, info
       AD-->>SBX: obs, r, terminated, truncated, info
-      SBX->>SBX: store transition, 1 gradient step
+      SBX->>SBX: store transition, gradient_steps updates
     end
 ```
 
@@ -496,7 +496,7 @@ flowchart LR
 |---|---|---|
 | `mpirun -n 32`, one env per rank | `SubprocVecEnv` with `n_envs` workers (`DummyVecEnv` if 1) | PyBullet uses one global client per process, so parallel sims need separate processes. `start_method="spawn"` gives each worker a clean interpreter, which is safe with JAX and threads. |
 | `DDPGagent(...)` | `sbx.DDPG("MlpPolicy", vec_env, ...)` in `make_ddpg` | Same hyperparameters (6.3). |
-| `utils.Memory` (deque, per rank) | SB3 `ReplayBuffer` (NumPy ring buffer, **one shared** buffer for all envs) | `buffer_size = max_memory_size`. |
+| `utils.Memory` (deque, per rank) | `GoalDoneReplayBuffer`, a SB3 `ReplayBuffer` (NumPy ring buffer, **one shared** buffer for all envs) | `buffer_size = max_memory_size`. Stores `done` = goal reached, not "episode over" (A.4 point 1). |
 | `OUNoise` + `noise.reset()` per episode | `OrnsteinUhlenbeckActionNoise(σ=0.3, θ=0.15, dt=1)`, wrapped in `VectorizedActionNoise` for n_envs > 1 | SB3 resets each env's noise when that env's episode ends. Noisy actions are clipped to [−1, 1], as before. |
 | `if len(memory) > batch_size: agent.update(batch_size)` | `learning_starts=batch_size`, `train_freq=1`, `gradient_steps=1` | |
 | `agent.update` (critic MSE, actor −Q, soft targets) | sbx's JIT-compiled TD3 update with `policy_delay=1`, no target smoothing, 1 critic (= DDPG) | Same maths; one Q output instead of the old 3. |
@@ -514,15 +514,25 @@ flowchart LR
 
 These come from the switch itself. Check them before comparing new results with the paper.
 
-1. **Episodes now end on success.** The old loop never broke on `done` during training: it pushed `done` into memory and kept stepping for the full 300 steps. The adapter sets `terminated=True` and the episode ends, followed by a full world reload. Consequences:
-   - "Episode" counts are no longer comparable, and training sees fewer transitions near the goal (no data about holding the shape).
-   - To restore the old behaviour, return `terminated=False` while still passing `done` to the buffer. That would need a custom flag, because Gymnasium ties the two together.
+1. **Episodes do not end on success, as in the old loop.** The old loop never broke on `done` during training: it pushed `done` into memory and kept stepping for the full 300 steps. The adapter now does the same: it always returns `terminated=False`, so an episode ends only at `n_steps` (or on an explosion); `done` is passed in `info['goal_reached']`.
+   - **Why:** the first version returned `terminated=True` on success. Agent<sub>p</sub> (`reward_max`) then trained in about 2 h instead of the paper's 2.5 days: the callback stops after 3200 *episodes*, and those episodes were much shorter than 300 steps, so the run did far fewer steps, with no data about holding the shape.
+   - **`done` in the buffer, as before:** in sbx, `terminated` both ends the episode and is the `done` stored in the buffer. With `terminated=False` alone, the buffer would never get `done=True`. The old code stored `done=True` at every step where the goal was reached (target `r`, no future value), while the episode went on. `GoalDoneReplayBuffer` (`sbx_utils.py`) restores that: its `add()` stores `info['goal_reached']` as `done`. It is set in `ddpg_kwargs` (so in `make_ddpg`) and in `load_ddpg`, with `handle_timeout_termination=False`, so the stored `done` is exactly the goal flag, also at step 300, like the old `memory.push(..., done)`.
+   - Test mode is not affected: it calls `step_bullet` directly and still stops counting at `done`.
 2. **Update-to-data ratio and effective batch.**
    - Old: for each step of all 32 ranks, there was 1 synchronised update with gradients summed over 32 × 128 samples.
    - New: for each vec-env step (n_envs transitions), there is 1 update on 128 samples from the shared buffer.
    - With n_envs = 32, the new code does **32× fewer gradient samples per transition**. To compensate, raise `gradient_steps` (for example to `n_envs`) or `batch_size`. Because Adam normalises the gradient scale, the old SUM behaved roughly like a mean, so it is the sample count that differs, not the learning rate.
+   - **What `gradient_steps = 32` matches, and what it does not** (checked in `ddpg.py` and `utils.py` on `main`: each rank called `agent.update(128)` once per step, and `sync_grads` summed the 32 gradients with `Allreduce(MPI.SUM)`, so every rank applied the same gradient):
+
+     | Per vec-env step | Old (MPI, 32 ranks) | New (`gradient_steps = 32`) |
+     |---|---|---|
+     | Samples used | 32 × 128 = 4096 | 32 × 128 = 4096 ✓ |
+     | Weight updates | 1 | **32** |
+     | Target network soft updates (τ) | 1 | **32** (sbx updates the targets after every gradient step) |
+
+     The choice is kept, to match the sample count. But the weights change 32 times per step instead of once, and the targets move about 32× faster for the same τ, so results may differ from the paper. Closest to the old update, not tested: `gradient_steps = 1` with `batch_size = 4096` (1 update and 1 target update on 4096 samples, mean instead of sum).
 3. **One shared replay buffer** instead of 32 private buffers of 50k each. sbx keeps one buffer per model, and all envs write into it. The old ranks never filled their 50k (Agent<sub>p</sub>: 30,000 transitions per rank; Agent<sub>o</sub>: 6,000), so nothing was ever dropped. To keep that, the shared buffer must hold all the training's transitions: `max_memory_size` is **200,000** for Agent<sub>o</sub> (192,000 transitions) and **1,000,000** for Agent<sub>p</sub> (960,000). A 50k shared buffer would keep only the last ~5 rounds of Agent<sub>p</sub>. The scripts warn when the buffer is too small (point 7).
-4. **Truncation is handled correctly.** SB3 bootstraps from the final observation at a time-limit cut (`truncated`), and only `terminated` zeroes the future value. The old code gave the same result by never setting `done` at the step limit.
+4. **Truncation is handled as before.** At the step limit, the stored `done` is the goal flag (point 1): `False` if the goal is not reached, so the target bootstraps from the last observation, as in the old code, which never set `done` at the step limit.
 5. **One critic output** instead of 3 identical ones. This should not matter for learning.
 6. **Learning starts** after `batch_size` transitions in the shared buffer (old: per rank).
 7. **Amount of training data: 32× less with the old configs.**
@@ -562,7 +572,8 @@ The sbx code cannot read them directly. There are two options:
 
 - Done: Agent<sub>p</sub> train, test and test_real; Agent<sub>o</sub> train and test; frozen Agent<sub>o</sub> inside the env; parallel envs; logging files compatible with the old format.
 - Not done: `main_test_database_json.py`, `main_box.py`, the `.pth` → `.zip` conversion, the README commands, and checkpoints of the replay buffer for resuming (`model.save_replay_buffer` exists in SB3 if needed).
-- Worth deciding: early termination (A.4.1); `gradient_steps` versus `n_envs` (A.4.2); exploded-step handling (skip storing it entirely, for example by raising and catching in a custom VecEnv, if you want the exact old behaviour).
+- Decided: no early termination, episodes last `n_steps` as before (A.4.1); `gradient_steps = n_envs`, kept to match the sample count (A.4.2).
+- Worth deciding: exploded-step handling (skip storing it entirely, for example by raising and catching in a custom VecEnv, if you want the exact old behaviour).
 
 ---
 
@@ -612,7 +623,7 @@ All of this is one `jax.jit` function. It is compiled on the first call (a few s
 | A **`gymnasium.Env`** with `reset(seed, options) → (obs, info)` and `step(a) → (obs, r, terminated, truncated, info)` | SB3 ≥ 2 speaks only the Gymnasium API | `BulletEnvAdapter`: wraps the custom `reset_bullet()` and `step_bullet()` 4-tuple API of the old-`gym` envs |
 | `observation_space` and `action_space` as **`gymnasium.spaces.Box`, float32** | Sizes the networks; SB3 checks the types | `to_gymnasium_box()` converts the old `gym.spaces.Box` |
 | Actions in a **bounded** Box, ideally [−1, 1] | The actor's tanh output is rescaled to the bounds | The envs already use [−1, 1] |
-| `terminated` vs `truncated` set correctly | Bootstrapping is correct only if time-limit cuts are `truncated` | Adapter: success → terminated; `n_steps` reached or exploded → truncated |
+| `terminated` vs `truncated` set correctly | Bootstrapping is correct only if time-limit cuts are `truncated` | Adapter: never terminated (success does not end the episode, as in the old loop); `n_steps` reached or exploded → truncated |
 | Episode statistics, if you want them logged | SB3's `Monitor` is the usual tool | Adapter puts `episode_reward` and `episode_exploded` in `info` at episode end; `EpisodeLoggerCallback` reads `self.locals["infos"]` |
 | A **VecEnv** | `learn()` always steps a vectorised env | `DummyVecEnv` (1 env, or the NumPy-only Agent<sub>o</sub> env) or `SubprocVecEnv(start_method="spawn")` (PyBullet, one process each) |
 | **Picklable env factories** for `SubprocVecEnv` | Each worker builds its own env | `make_train_env(...)` / `make_rotation_env(...)` return `_init` closures; spawn re-imports the module in each worker |
