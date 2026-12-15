@@ -24,6 +24,8 @@ IK error, orientation drift and the tube settle times.
       An extent passes if both corners are reached with no ik / joint-limit refusal and
       every wait stays under --ok_wait seconds. The widest passing extent is the proposal.
 
+Works on the UR5e code and on the Panda code before the switch (commit ef6f5c6), to compare both robots.
+
 Nothing is trained and no config or database is changed. The env writes its log to
 log_env_rank99.txt in the config folder (rank 99, so the training's rank logs are untouched).
 
@@ -96,8 +98,16 @@ def apply_family(env, fam):
 	env.reset_env_bullet()
 	env.set_env_with_frite_parameters(fam)
 	t0 = time.time()
-	tilt_ok = env.go_to_gripper_orientation_bullet()
+	# UR5e code returns True / False; the Panda code (before the UR5e switch) has no check and returns None
+	tilt_ok = env.go_to_gripper_orientation_bullet() is not False
 	return tilt_ok, time.time() - t0
+
+
+def forward_K(env, q):
+	# UR5e: PandaArm.forward_K; Panda code (commit ef6f5c6, before the UR5e switch): the env's IK_DH
+	if hasattr(env.panda_arm, 'forward_K'):
+		return env.panda_arm.forward_K(q)
+	return env._ik_dh.forward_K(q)
 
 
 def move_step(env, target):
@@ -110,7 +120,7 @@ def move_step(env, target):
 	# same checks as go_to_cartesian_bullet, to know whether it will move
 	pos_t = env.truncate_array(new_pos, 3)
 	q, _, _, inside_limits = env.panda_arm.calculateInverseKinematics(pos_t, cur_orien)
-	pos_fk = env.panda_arm.forward_K(q)
+	pos_fk = forward_K(env, q)
 	ik_err = float(np.linalg.norm(pos_t - pos_fk))
 	if not inside_limits:
 		status = 'limits'
