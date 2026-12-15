@@ -18,6 +18,7 @@ import wandb
 import gymnasium
 from gymnasium import spaces as gym_spaces
 
+from stable_baselines3.common.buffers import ReplayBuffer
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.noise import OrnsteinUhlenbeckActionNoise, VectorizedActionNoise
 from sbx import DDPG
@@ -33,8 +34,9 @@ class BulletEnvAdapter(gymnasium.Env):
 
 	reset() : optionally reset_env_bullet() (reload the whole pybullet world), then reset_bullet().
 	step()  : step_bullet(), episode ends when :
-	            - done is True (goal reached)            -> terminated
 	            - n_steps reached                        -> truncated
+	              (reaching the goal does NOT end the episode, as in the old
+	              MPI loop; done is passed in info['goal_reached'])
 	            - simulation exploded (info['exploded']) -> truncated, and the
 	              world is reloaded at the next reset. The exploded transition is
 	              replaced by the last valid observation (reward of the previous step)
@@ -106,8 +108,11 @@ class BulletEnvAdapter(gymnasium.Env):
 		else:
 			obs = np.asarray(obs, dtype=np.float32)
 			reward = float(reward)
-			terminated = bool(done)
+			# Keep stepping after success, as the old MPI loop did: an episode
+			# always lasts n_steps (or ends on an explosion).
+			terminated = False
 			truncated = self.step_count >= self.n_steps
+			info['goal_reached'] = bool(done)
 
 		self.last_obs = obs
 		self.last_reward = reward
@@ -118,6 +123,24 @@ class BulletEnvAdapter(gymnasium.Env):
 			info['episode_exploded'] = exploded
 
 		return obs, reward, terminated, truncated, info
+
+
+class GoalDoneReplayBuffer(ReplayBuffer):
+	"""
+	Replay buffer that stores done = "goal reached at this step", as the old
+	MPI loop did (agent.memory.push(..., done) at every step, without ending
+	the episode).
+
+	The adapter never sets terminated (episodes always last n_steps), so the
+	done that sbx passes here is only "episode over". It is replaced by
+	info['goal_reached'] from BulletEnvAdapter.step(). Use it with
+	handle_timeout_termination=False: the done stored is then exactly the
+	goal flag, also at the last step, like the old code.
+	"""
+
+	def add(self, obs, next_obs, action, reward, done, infos):
+		goal_done = np.array([bool(info.get('goal_reached', False)) for info in infos], dtype=np.float32)
+		super().add(obs, next_obs, action, reward, goal_done, infos)
 
 
 class EpisodeLoggerCallback(BaseCallback):
@@ -228,6 +251,8 @@ def ddpg_kwargs(ddpg_config, n_envs):
 		learning_rate=1e-4,                 # actor
 		qf_learning_rate=1e-3,              # critic
 		buffer_size=ddpg_config["max_memory_size"],
+		replay_buffer_class=GoalDoneReplayBuffer,   # done = goal reached, as in the old memory.push
+		replay_buffer_kwargs=dict(handle_timeout_termination=False),
 		learning_starts=batch_size,         # old code : update only if len(memory) > batch_size
 		batch_size=batch_size,
 		tau=1e-2,
@@ -247,7 +272,8 @@ def load_ddpg(path, vec_env=None, ddpg_config=None, n_envs=1):
 	if vec_env is None:
 		model = DDPG.load(path)
 	else:
-		model = DDPG.load(path, env=vec_env)
+		# Same buffer as make_ddpg, also for models saved before GoalDoneReplayBuffer existed
+		model = DDPG.load(path, env=vec_env, replay_buffer_class=GoalDoneReplayBuffer, replay_buffer_kwargs=dict(handle_timeout_termination=False))
 		model.action_noise = make_action_noise(vec_env.action_space.shape[0], n_envs)
 	print("====================================")
 	print("model has been loaded from {}".format(path))
