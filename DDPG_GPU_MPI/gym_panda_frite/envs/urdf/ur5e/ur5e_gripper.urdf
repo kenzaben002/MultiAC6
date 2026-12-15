@@ -382,12 +382,16 @@
         <color rgba=".1 0.1 0.1 1.0"/>
       </material>
     </visual>
-    <collision>
+    <!-- No collision shape on the Hand-E (body and fingers), as on the Panda hand and fingers in
+         franka_panda/panda.urdf: the top of the tube is anchored to the fingers, and with the collision
+         shapes the tube pressed on the Hand-E and kept turning wrist_3, so it never settled
+         (60 s waits, families 2 and 6). See UR5E_CHANGES_LOG.md, problem 9. -->
+    <!--<collision>
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
         <mesh filename="meshes/hande/hand-e-collision.dae" scale="1.0 1.0 1.0"/>
       </geometry>
-    </collision>
+    </collision>-->
   </link>
   <link name="hande_left_finger">
     <inertial>
@@ -404,12 +408,12 @@
         <color rgba=".4 0.4 0.4 1.0"/>
       </material>
     </visual>
-    <collision>
+    <!--<collision>
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
         <mesh filename="meshes/hande/finger_1-collision.dae" scale="1.0 1.0 1.0"/>
       </geometry>
-    </collision>
+    </collision>-->
   </link>
   <link name="hande_right_finger">
     <inertial>
@@ -426,12 +430,12 @@
         <color rgba=".4 0.4 0.4 1.0"/>
       </material>
     </visual>
-    <collision>
+    <!--<collision>
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
         <mesh filename="meshes/hande/finger_2-collision.dae" scale="1.0 1.0 1.0"/>
       </geometry>
-    </collision>
+    </collision>-->
   </link>
   <gazebo reference="hand_e_link">
     <material>Gazebo/FlatBlack</material>
