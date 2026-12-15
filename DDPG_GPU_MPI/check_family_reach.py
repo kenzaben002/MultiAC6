@@ -4,23 +4,33 @@ keeps the family's tilt, and does the tube settle there?
 
 Why: during Agent_p training some envs hit the 60 s cap of wait_until_frite_deform_ended
 on many steps (the tube never stops moving). The 32 envs step together, so one slow env
-holds all of them. The slow envs seemed to share wide position boxes, near the UR5e's reach.
+holds all of them. A first run of this script showed that the slow points are the far,
+high corners of the wide boxes, where the UR5e is almost fully stretched (0.79 to 0.84 m
+from the shoulder for 0.85 m of reach). The boxes come unchanged from the Panda configs.
 
-What it does, for each family of the config's db.txt (the 8 tilt families):
-  1. reset the simulation and apply the family (tilt, goal and position boxes), as at the
-     start of a training episode;
-  2. tilt the gripper (same function and same safety check as training);
-  3. for each corner of the family's position box, starting again from step 1, move the
-     gripper toward the corner in training-sized steps (max_vel * dt per axis, orientation
-     kept, same IK and same go_to_cartesian_bullet as training), and record for every step
-     the IK error, refused moves, the gripper's orientation drift and the tube settle time.
+Two modes. Both start every point like a training episode: reset the scene, apply the family
+(tilt, goal and position boxes), tilt the gripper (same function and safety check as training),
+then move toward the point in training-sized steps (max_vel * dt per axis, orientation kept,
+same IK and same go_to_cartesian_bullet as training). For every point it records refused moves,
+IK error, orientation drift and the tube settle times.
+
+  --mode corners (default): the corners of each family's box (--grid 2), or a 3x3x3 grid
+      (--grid 3). Points are moved --margin (1 cm) inside the box: a point exactly on the
+      edge is refused by the box check because the IK lands about 1 mm outside.
+
+  --mode search: for each long side of each box (lateral extent over --min_side), try the
+      side at its original extent, then 0.45, 0.40, 0.35, 0.30 m. At each extent, test the
+      two top corners of that side (front and back, where the arm is most stretched).
+      An extent passes if both corners are reached with no ik / joint-limit refusal and
+      every wait stays under --ok_wait seconds. The widest passing extent is the proposal.
 
 Nothing is trained and no config or database is changed. The env writes its log to
 log_env_rank99.txt in the config folder (rank 99, so the training's rank logs are untouched).
 
-Run from DDPG_GPU_MPI (1 CPU core, about 5 min per family with --grid 2):
-  python check_family_reach.py
-  python check_family_reach.py --families 1 2 --grid 3
+Run from DDPG_GPU_MPI (1 CPU core):
+  python check_family_reach.py                      # corners, about 30 min
+  python check_family_reach.py --mode search        # proposal per family, about 1 to 2 h
+  python check_family_reach.py --mode search --families 2 5 6
 """
 
 import os
@@ -43,15 +53,24 @@ from json_decoder import JsonDecoder
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--config_file', default='./trains_tests/simulation/train/Agent_p/reward_max/config.json', type=str)
+parser.add_argument('--mode', default='corners', choices=['corners', 'search'])
 parser.add_argument('--families', nargs='*', type=int, default=None, help='family numbers to test (1..8, order of db.txt); default all')
-parser.add_argument('--grid', default=2, type=int, help='points per axis of the position box: 2 = the 8 corners, 3 = 27 points')
+parser.add_argument('--grid', default=2, type=int, help='corners mode: points per axis, 2 = the 8 corners, 3 = 27 points')
+parser.add_argument('--margin', default=0.01, type=float, help='m: points are moved this far inside the box')
+parser.add_argument('--extents', nargs='*', type=float, default=[0.45, 0.40, 0.35, 0.30], help='search mode: lateral extents to try after the original one (m)')
+parser.add_argument('--min_side', default=0.30, type=float, help='search mode: sides at or under this lateral extent are not searched (m)')
+parser.add_argument('--ok_wait', default=15.0, type=float, help='search mode: an extent passes if every wait is under this (s)')
 parser.add_argument('--max_steps', default=40, type=int, help='max moves toward one point')
-parser.add_argument('--out', default='./family_reach_check.csv', type=str)
+parser.add_argument('--out', default=None, type=str, help='csv file (default ./family_reach_<mode>.csv)')
 args = parser.parse_args()
 
 RANK = 99
 REACHED = 0.005       # m: point reached
 CAP = 59.0            # s: wait considered at the 60 s cap
+SHOULDER_Z = 0.1625   # m: UR5e shoulder height above the base (base at the world origin)
+X, Y, Z = 0, 1, 2
+# db header: 12..16 = pos box x_up, x_down, y_up, y_down, z_down (relative to the start pose)
+I_Y_UP, I_Y_DOWN = 14, 15
 
 
 def read_families(db_path):
@@ -107,16 +126,133 @@ def move_step(env, target):
 	return status, ik_err, elapsed.total_seconds()
 
 
-def box_points(env, n):
-	low, high = np.array(env.pos_space.low, dtype=float), np.array(env.pos_space.high, dtype=float)
-	axes = [np.linspace(low[i], high[i], n) for i in range(3)]
-	return [np.array(pt) for pt in product(*axes)]
+def run_point(env, fam, k, target):
+	"""Start an episode of family k and move toward target. Returns one result row."""
+	tilt_ok, _ = apply_family(env, fam)
+	_, q0 = env.panda_arm.ee_pose(to_euler=False)
+
+	statuses, ik_errs, waits, drift = [], [], [], 0.0
+	for _ in range(args.max_steps):
+		cur, _ = env.panda_arm.ee_pose(to_euler=False)
+		if np.linalg.norm(target - cur) < REACHED:
+			break
+		status, ik_err, wait = move_step(env, target)
+		statuses.append(status)
+		ik_errs.append(ik_err)
+		waits.append(wait)
+		_, q = env.panda_arm.ee_pose(to_euler=False)
+		drift = max(drift, quat_angle_deg(q0, q))
+		if len(statuses) >= 3 and all(s != 'ok' for s in statuses[-3:]):
+			break   # stuck: 3 refused moves in a row
+
+	cur, _ = env.panda_arm.ee_pose(to_euler=False)
+	return dict(
+		family=k, x_rot=fam[4], y_rot=fam[5], tilt_ok=tilt_ok,
+		target_x=round(target[X], 3), target_y=round(target[Y], 3), target_z=round(target[Z], 3),
+		from_shoulder_m=round(math.hypot(math.hypot(target[X], target[Y]), target[Z] - SHOULDER_Z), 3),
+		steps=len(statuses), final_dist_cm=round(100 * float(np.linalg.norm(target - cur)), 1),
+		reached=bool(np.linalg.norm(target - cur) < REACHED),
+		refused=sum(s != 'ok' for s in statuses),
+		refused_kinds=" ".join(sorted(set(s for s in statuses if s != 'ok'))),
+		max_ik_err_cm=round(100 * max(ik_errs, default=0.0), 2),
+		max_drift_deg=round(drift, 1),
+		max_wait_s=round(max(waits, default=0.0), 1),
+		mean_wait_s=round(float(np.mean(waits)) if waits else 0.0, 1),
+		waits_at_cap=sum(w >= CAP for w in waits),
+	)
+
+
+def print_row(row, prefix=""):
+	print("  {}target [{:.3f} {:+.3f} {:.3f}] ({:.2f} m from shoulder)  reached={} steps={:2d} final_dist={:5.1f} cm  refused={:2d} {:10s} max_ik_err={:5.2f} cm  drift={:4.1f} deg  wait max={:4.1f} s mean={:4.1f} s  at_cap={}".format(
+		prefix, row['target_x'], row['target_y'], row['target_z'], row['from_shoulder_m'], 'yes' if row['reached'] else 'NO ',
+		row['steps'], row['final_dist_cm'], row['refused'], row['refused_kinds'], row['max_ik_err_cm'],
+		row['max_drift_deg'], row['max_wait_s'], row['mean_wait_s'], row['waits_at_cap']), flush=True)
+
+
+def inner_box(env):
+	m = args.margin
+	return np.array(env.pos_space.low, dtype=float) + m, np.array(env.pos_space.high, dtype=float) - m
+
+
+def mode_corners(env, families, selected):
+	rows = []
+	for k in selected:
+		fam = families[k - 1]
+		apply_family(env, fam)
+		low, high = inner_box(env)
+		print("\n=== family {}: tilt x_rot={:+.2f} y_rot={:+.2f}  pos box low={} high={}".format(
+			k, fam[4], fam[5], env.pos_space.low, env.pos_space.high), flush=True)
+		axes = [np.linspace(low[i], high[i], args.grid) for i in range(3)]
+		for pt in product(*axes):
+			row = run_point(env, fam, k, np.array(pt))
+			rows.append(row)
+			print_row(row)
+
+	print("\n=== SUMMARY per family (corners {:.0f} cm inside the box)".format(100 * args.margin))
+	print("family  tilt (x,y)     tilt  points  not_reached  ik/limits  with_cap_wait  max_wait_s  mean_wait_s  max_drift_deg")
+	for k in selected:
+		r = [row for row in rows if row['family'] == k]
+		print("{:6d}  ({:+.2f},{:+.2f})  {:5s}  {:6d}  {:11d}  {:9d}  {:13d}  {:10.1f}  {:11.1f}  {:13.1f}".format(
+			k, r[0]['x_rot'], r[0]['y_rot'], "ok" if all(x['tilt_ok'] for x in r) else "REF",
+			len(r), sum(not x['reached'] for x in r),
+			sum(('ik' in x['refused_kinds'].split()) or ('limits' in x['refused_kinds'].split()) for x in r),
+			sum(x['waits_at_cap'] > 0 for x in r), max(x['max_wait_s'] for x in r),
+			float(np.mean([x['mean_wait_s'] for x in r])), max(x['max_drift_deg'] for x in r)))
+	return rows
+
+
+def point_passes(row):
+	kinds = row['refused_kinds'].split()
+	return row['reached'] and 'ik' not in kinds and 'limits' not in kinds and row['max_wait_s'] < args.ok_wait
+
+
+def mode_search(env, families, selected):
+	rows, proposals = [], []
+	for k in selected:
+		fam = families[k - 1]
+		apply_family(env, fam)
+		low, high = inner_box(env)
+		start_y = float(env.pos_space.low[Y]) + fam[I_Y_DOWN]   # box low y = start y - y_down
+		z_top = high[Z]
+		print("\n=== family {}: tilt x_rot={:+.2f} y_rot={:+.2f}  lateral box {:+.2f} .. {:+.2f} m (from start)".format(
+			k, fam[4], fam[5], -fam[I_Y_DOWN], fam[I_Y_UP]), flush=True)
+
+		for side, idx, name in ((+1, I_Y_UP, '+y'), (-1, I_Y_DOWN, '-y')):
+			original = fam[idx]
+			if original <= args.min_side + 1e-9:
+				print("  side {}: {:.2f} m, not searched (at or under {:.2f} m)".format(name, original, args.min_side))
+				proposals.append((k, fam[4], fam[5], name, original, original, 'not searched'))
+				continue
+			best = None
+			for extent in [original] + [e for e in args.extents if e < original - 1e-9]:
+				y = start_y + side * (extent - args.margin)
+				results = []
+				for x in (high[X], low[X]):      # front and back top corners of that side
+					row = run_point(env, fam, k, np.array([x, y, z_top]))
+					row.update(side=name, extent_m=extent)
+					rows.append(row)
+					results.append(row)
+					print_row(row, prefix="side {} extent {:.2f} m: ".format(name, extent))
+				ok = all(point_passes(r) for r in results)
+				print("  -> side {} extent {:.2f} m: {}".format(name, extent, "PASS" if ok else "fail"), flush=True)
+				if ok:
+					best = extent
+					break
+			proposals.append((k, fam[4], fam[5], name, original, best, 'ok' if best is not None else 'none passed'))
+
+	print("\n=== PROPOSAL: widest lateral extent per side whose top corners are reached and settle under {:.0f} s".format(args.ok_wait))
+	print("family  tilt (x,y)      side  original_m  proposed_m")
+	for k, xr, yr, name, original, best, note in proposals:
+		print("{:6d}  ({:+.2f},{:+.2f})  {:4s}  {:10.2f}  {:>10s}".format(
+			k, xr, yr, name, original, "{:.2f}".format(best) if best is not None else note))
+	return rows
 
 
 def main():
 	json_decoder = JsonDecoder(args.config_file)
 	families = read_families(json_decoder.config_dir_name + json_decoder.config_data["database"]["name"])
 	selected = args.families or list(range(1, len(families) + 1))
+	out = args.out or './family_reach_{}.csv'.format(args.mode)
 
 	env_pybullet = Environment(json_decoder=json_decoder, gui=False)
 	env_pybullet.startThread()
@@ -124,70 +260,17 @@ def main():
 	env = gym.make(json_decoder.config_data["env"]["name"], database=db, json_decoder=json_decoder,
 				   env_pybullet=env_pybullet, gui=False, env_rank=RANK).unwrapped
 
-	print("{} families in db, testing {}, grid {} ({} points each), step = {:.3f} m".format(
-		len(families), selected, args.grid, args.grid ** 3, env.max_vel * env.dt))
+	print("{} families in db, testing {}, mode {}, margin {:.0f} cm, step = {:.3f} m".format(
+		len(families), selected, args.mode, 100 * args.margin, env.max_vel * env.dt), flush=True)
 
-	rows = []
 	start = datetime.now()
-	for k in selected:
-		fam = families[k - 1]
-		x_rot, y_rot = fam[4], fam[5]
-		tilt_ok, tilt_time = apply_family(env, fam)
-		print("\n=== family {}: tilt x_rot={:+.2f} y_rot={:+.2f}  tilt {} ({:.1f} s)  pos box low={} high={}".format(
-			k, x_rot, y_rot, "OK" if tilt_ok else "REFUSED", tilt_time, env.pos_space.low, env.pos_space.high))
+	rows = mode_corners(env, families, selected) if args.mode == 'corners' else mode_search(env, families, selected)
 
-		for i, target in enumerate(box_points(env, args.grid)):
-			if i > 0:
-				tilt_ok, tilt_time = apply_family(env, fam)
-			_, q0 = env.panda_arm.ee_pose(to_euler=False)
-
-			statuses, ik_errs, waits, drift = [], [], [], 0.0
-			for _ in range(args.max_steps):
-				cur, _ = env.panda_arm.ee_pose(to_euler=False)
-				if np.linalg.norm(target - cur) < REACHED:
-					break
-				status, ik_err, wait = move_step(env, target)
-				statuses.append(status)
-				ik_errs.append(ik_err)
-				waits.append(wait)
-				_, q = env.panda_arm.ee_pose(to_euler=False)
-				drift = max(drift, quat_angle_deg(q0, q))
-				if len(statuses) >= 3 and all(s != 'ok' for s in statuses[-3:]):
-					break   # stuck: 3 refused moves in a row
-
-			cur, _ = env.panda_arm.ee_pose(to_euler=False)
-			row = dict(
-				family=k, x_rot=x_rot, y_rot=y_rot, tilt_ok=tilt_ok,
-				target_x=round(target[0], 3), target_y=round(target[1], 3), target_z=round(target[2], 3),
-				steps=len(statuses), final_dist_cm=round(100 * float(np.linalg.norm(target - cur)), 1),
-				refused=sum(s != 'ok' for s in statuses),
-				refused_kinds=" ".join(sorted(set(s for s in statuses if s != 'ok'))),
-				max_ik_err_cm=round(100 * max(ik_errs, default=0.0), 2),
-				max_drift_deg=round(drift, 1),
-				max_wait_s=round(max(waits, default=0.0), 1),
-				mean_wait_s=round(float(np.mean(waits)) if waits else 0.0, 1),
-				waits_at_cap=sum(w >= CAP for w in waits),
-			)
-			rows.append(row)
-			print("  target [{:.3f} {:+.3f} {:.3f}]  steps={:2d} final_dist={:5.1f} cm  refused={:2d} {:12s} max_ik_err={:5.2f} cm  drift={:4.1f} deg  wait max={:4.1f} s mean={:4.1f} s  at_cap={}".format(
-				target[0], target[1], target[2], row['steps'], row['final_dist_cm'], row['refused'], row['refused_kinds'],
-				row['max_ik_err_cm'], row['max_drift_deg'], row['max_wait_s'], row['mean_wait_s'], row['waits_at_cap']))
-
-	with open(args.out, 'w', newline='') as f:
+	with open(out, 'w', newline='') as f:
 		w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
 		w.writeheader()
 		w.writerows(rows)
-
-	print("\n=== SUMMARY per family (points = box corners/grid points)")
-	print("family  tilt (x,y)     tilt  points  not_reached  with_refused  with_cap_wait  max_wait_s  mean_wait_s  max_drift_deg")
-	for k in selected:
-		r = [row for row in rows if row['family'] == k]
-		print("{:6d}  ({:+.2f},{:+.2f})  {:5s}  {:6d}  {:11d}  {:12d}  {:13d}  {:10.1f}  {:11.1f}  {:13.1f}".format(
-			k, r[0]['x_rot'], r[0]['y_rot'], "ok" if all(x['tilt_ok'] for x in r) else "REF",
-			len(r), sum(x['final_dist_cm'] >= 100 * REACHED for x in r), sum(x['refused'] > 0 for x in r),
-			sum(x['waits_at_cap'] > 0 for x in r), max(x['max_wait_s'] for x in r),
-			float(np.mean([x['mean_wait_s'] for x in r])), max(x['max_drift_deg'] for x in r)))
-	print("\nper-point results: {}   time: {}".format(os.path.abspath(args.out), datetime.now() - start))
+	print("\nper-point results: {}   time: {}".format(os.path.abspath(out), datetime.now() - start))
 
 
 if __name__ == "__main__":
