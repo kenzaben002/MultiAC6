@@ -200,7 +200,7 @@ python main_rotation_gripper.py --mode train --config_file './trains_tests/simul
 ```
 
 <br>The original code ran `mpirun -n 32`: 32 processes ("ranks"), each doing `n_episodes` episodes, all training the same agent. This branch has no MPI: `n_episodes` is the <b>total</b> unless several envs run in parallel.
-<br>Agent<sub>o</sub> runs in one env with `n_episodes` = 1920 (= 60 × 32, the paper's amount, about 8 min). Its env has no physics and runs in a single process, so parallel envs would not make it faster. <b>Do not add `--n_envs`</b> here: it would multiply the 1920 episodes by N. See 'MultiAC6_GUIDE.md', Annex A.4, point 7.
+<br>Agent<sub>o</sub> runs in one env with `n_episodes` = 1920 (= 60 × 32, the paper's amount, about 4–5 min on kenobi). Its env has no physics and runs in a single process, so parallel envs would not make it faster. <b>Do not add `--n_envs`</b> here: it would multiply the 1920 episodes by N. See 'MultiAC6_GUIDE.md', Annex A.4, point 7.
 
 <br>The database used is a file named 'db.txt' in the directory './trains_tests/simulation/train/Agent_o'
 <br>The neural network weights of the Agent<sub>o</sub> will be saved in the directory './trains_tests/simulation/train/Agent_o/env_rotation_gripper'
