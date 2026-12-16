@@ -544,10 +544,10 @@ These come from the switch itself. Check them before comparing new results with 
      |---|---|---|
      | Processes | 1 | 32 PyBullet copies (RAM, cores) |
      | Updates | 1 per transition, as each old rank did | 1 per 32 transitions unless `gradient_steps` is raised (point 2); `--n_envs 32` raises it for you |
-     | Time | Sequential: about 8 min for Agent<sub>o</sub> | Parallel, if the cores are free |
+     | Time | Sequential: about 4–5 min for Agent<sub>o</sub> | Parallel, if the cores are free |
 
    - **Choice for Agent<sub>o</sub>:** `n_episodes` 60 → **1920** with `n_envs = 1`. Why not `n_envs = 32`:
-     - **No physics.** Its env is a few lines of numpy, so a step is almost free: 1920 episodes take about 8 min in one process. Agent<sub>p</sub> needs parallel envs because each PyBullet soft-body step is slow.
+     - **No physics.** Its env is a few lines of numpy, so a step is almost free: 1920 episodes take about 4–5 min in one process (on kenobi: 4 min 17 s with episodes running to `n_steps`, 4 min 49 s with the earlier stop on success; Agent<sub>o</sub> rarely reaches the goal, so both run about 100 steps per episode). Agent<sub>p</sub> needs parallel envs because each PyBullet soft-body step is slow.
      - **No speedup possible.** `main_rotation_gripper.py` uses `DummyVecEnv`, which runs all envs **in one process, one after the other**. 32 envs would do the same work in the same time.
      - **No compensation needed.** With one env, sbx does 1 update per transition by default, as each old rank did. With 32 envs it needs `gradient_steps = 32` (point 2).
      - Both ways give almost the same training (same data, same number of updates, same buffer); only the order of the episodes differs (32 interleaved or one after another). The choice is for simplicity, not results.
