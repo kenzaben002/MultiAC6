@@ -75,6 +75,7 @@ pip install -r requirements.txt
 <br>'env_panda' containing actor/critic neural weights (of Agent<sub>p</sub>) necessary to achieve a deformation.
 <br>'env_rotation_gripper' containing actor/critic neural weights (of Agent<sub>o</sub>) necessary to achieve initial gripper orientation.
 <br>Note that, the actor and critic files are named 'actor.pth' and 'critic.pth'.
+<br>On this branch (`cross-q`) each subfolder holds instead one sbx CrossQ model, 'model.zip'. The 'actor.pth' / 'critic.pth' shipped with the paper, and the sbx DDPG 'model.zip' files of the `sbx-work` branch, cannot be loaded here: both agents must be retrained.
 
 ## Some useful parameters to adapt in the config file 'config.json'
 
@@ -192,6 +193,14 @@ With only small generated (option 1), run the first `for` line, then the second 
 
 The `AC3` and `AC6` folders use the databases without initial rotation ('generate_db/without_orientation/'), and the `real/` folders are for the real robot; these commands don't touch them.
 
+## Learning algorithm on this branch: CrossQ
+
+<br>The paper trains both agents with DDPG, and the `sbx-work` branch with the DDPG of sbx (Stable Baselines Jax). This branch (`cross-q`) trains and loads both agents with <b>CrossQ</b>, also from sbx (`from sbx import CrossQ`, sbx ≥ 0.28 checked), to compare the two.
+<br>It keeps the DDPG hyperparameters wherever CrossQ has them: actor learning rate 1e-4, critic learning rate 1e-3, networks [256, 256], γ = 0.99, the config's `batch_size`, `max_memory_size` and `gradient_steps`, learning after `batch_size` transitions, and the actor updated at every critic update (`policy_delay` = 1).
+<br>What differs: no Ornstein–Uhlenbeck noise (CrossQ explores with its stochastic policy and an automatically tuned entropy bonus), no target network (so no τ), and CrossQ's own parts: Batch Renormalization in the networks, 2 critics, Adam with β<sub>1</sub> = 0.5. Details: 'MultiAC6_GUIDE.md', Annex D.
+<br>The config section keeps its name `"ddpg"`, so the config files are the same as on `sbx-work`.
+<br>Train Agent<sub>o</sub> first: with orientation index 2, the Agent<sub>p</sub> env loads Agent<sub>o</sub>'s 'model.zip' as a CrossQ model.
+
 ## How to train Agent<sub>o</sub>
 
 ```
@@ -212,9 +221,9 @@ cd DDPG_GPU_MPI
 python main_json.py --mode train --config_file './trains_tests/simulation/train/Agent_p/reward_max/config.json'
 ```
 
-<br>Agent<sub>p</sub> runs 32 PyBullet simulations in parallel, like the 32 MPI ranks: `reward_max/config.json` sets `"ddpg": {"n_envs": 32, "batch_size": 4096, "gradient_steps": 1, "max_memory_size": 1000000}`, so its 100 `n_episodes` give 100 × 32 = 3200 episodes, with one update per step on 4096 samples, as the 32 MPI ranks did together. It needs about 35 GB of RAM and 32 free cores, and about 26 h on kenobi.
+<br>Agent<sub>p</sub> runs 32 PyBullet simulations in parallel, like the 32 MPI ranks: `reward_max/config.json` sets `"ddpg": {"n_envs": 32, "batch_size": 4096, "gradient_steps": 1, "max_memory_size": 1000000}`, so its 100 `n_episodes` give 100 × 32 = 3200 episodes, with one update per step on 4096 samples, as the 32 MPI ranks did together. It needs about 35 GB of RAM and 32 free cores, and took about 26 h on kenobi with DDPG (not yet measured with CrossQ).
 <br>Besides `env_panda/model.zip` (the last save), training keeps `env_panda/model_best.zip` (the round with the best mean reward) and, every 5 rounds (`"checkpoint_interval": 5`), `env_panda/checkpoints/model_round_XXX.zip`. To test one of them, copy it as `model.zip` into the test folder.
-<br>`--n_envs N` on the command line replaces `mpirun -n N`: it overrides the config's `n_envs` and sets `gradient_steps` to N (`n_episodes` is then per env, as it was per rank). <b>Do not use it with `reward_max`</b>: it would add 32 updates per step on top of its `batch_size` of 4096. `reward_mean` and `reward_dtw` (the paper's reward comparison) and the `AC3` and `AC6` baselines still use `"batch_size": 128, "gradient_steps": 32`, the setting that collapsed for `reward_max` (see 'MultiAC6_GUIDE.md', Annex A.4, point 2); the `--n_envs` example below is for them. For example, on a machine with fewer cores (the script prints a warning if the buffer cannot hold all the transitions):
+<br>`--n_envs N` on the command line replaces `mpirun -n N`: it overrides the config's `n_envs` and sets `gradient_steps` to N (`n_episodes` is then per env, as it was per rank). <b>Do not use it with `reward_max`</b>: it would add 32 updates per step on top of its `batch_size` of 4096. `reward_mean` and `reward_dtw` (the paper's reward comparison) and the `AC3` and `AC6` baselines still use `"batch_size": 128, "gradient_steps": 32`, the setting that collapsed for `reward_max` with DDPG (see 'MultiAC6_GUIDE.md', Annex A.4, point 2); the `--n_envs` example below is for them. For example, on a machine with fewer cores (the script prints a warning if the buffer cannot hold all the transitions):
 ```
 python main_json.py --mode train --n_envs 16 --config_file './trains_tests/simulation/train/Agent_p/reward_mean/config.json'
 ```
