@@ -83,7 +83,7 @@ def make_train_env(json_decoder, gui, rank, n_steps):
 	def _init():
 		env = build_env(json_decoder, gui, rank)
 		# old training loop called reset_env_bullet() at every episode
-		return BulletEnvAdapter(env, n_steps=n_steps, reset_env_each_episode=True, rank=rank, gui=gui)
+		return BulletEnvAdapter(env, n_steps=n_steps, reset_env_each_episode=True, rank=rank, gui=gui, early_stop=json_decoder.config_data["ddpg"].get("early_stop", False))
 	return _init
 
 

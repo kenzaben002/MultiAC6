@@ -34,8 +34,10 @@ class BulletEnvAdapter(gymnasium.Env):
 	reset() : optionally reset_env_bullet() (reload the whole pybullet world), then reset_bullet().
 	step()  : step_bullet(), episode ends when :
 	            - n_steps reached                        -> truncated
-	              (reaching the goal does NOT end the episode, as in the old
-	              MPI loop; done is passed in info['goal_reached'])
+	              (by default reaching the goal does NOT end the episode, as in
+	              the old MPI loop; done is passed in info['goal_reached'])
+	            - early_stop=True and goal reached       -> terminated
+	              ("ddpg": {"early_stop": true} in config.json)
 	            - simulation exploded (info['exploded']) -> truncated, and the
 	              world is reloaded at the next reset. The exploded transition is
 	              replaced by the last valid observation (reward of the previous step)
@@ -44,10 +46,11 @@ class BulletEnvAdapter(gymnasium.Env):
 
 	metadata = {"render_modes": []}
 
-	def __init__(self, env, n_steps, reset_env_each_episode=False, rank=0, gui=False):
+	def __init__(self, env, n_steps, reset_env_each_episode=False, rank=0, gui=False, early_stop=False):
 		super().__init__()
 		self.env = env
 		self.n_steps = n_steps
+		self.early_stop = early_stop
 		self.reset_env_each_episode = reset_env_each_episode
 		self.rank = rank
 		self.gui = gui
@@ -107,9 +110,10 @@ class BulletEnvAdapter(gymnasium.Env):
 		else:
 			obs = np.asarray(obs, dtype=np.float32)
 			reward = float(reward)
-			# Keep stepping after success, as the old MPI loop did: an episode
-			# always lasts n_steps (or ends on an explosion).
-			terminated = False
+			# By default keep stepping after success, as the old MPI loop did: an
+			# episode lasts n_steps (or ends on an explosion). With early_stop,
+			# the episode ends at the first success.
+			terminated = self.early_stop and bool(done)
 			truncated = self.step_count >= self.n_steps
 			info['goal_reached'] = bool(done)
 
@@ -130,7 +134,7 @@ class GoalDoneReplayBuffer(ReplayBuffer):
 	MPI loop did (agent.memory.push(..., done) at every step, without ending
 	the episode).
 
-	The adapter never sets terminated (episodes always last n_steps), so the
+	By default the adapter never sets terminated (episodes last n_steps), so the
 	done that sbx passes here is only "episode over". It is replaced by
 	info['goal_reached'] from BulletEnvAdapter.step(). Use it with
 	handle_timeout_termination=False: the done stored is then exactly the

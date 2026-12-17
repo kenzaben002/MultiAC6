@@ -49,7 +49,7 @@ def make_rotation_env(json_decoder, env_name, n_steps, rank):
 	def _init():
 		db = Database_Frite(json_decoder=json_decoder)
 		env = gym.make(env_name, database=db, json_decoder=json_decoder, env_rank=rank)
-		return BulletEnvAdapter(env, n_steps=n_steps, reset_env_each_episode=False, rank=rank)
+		return BulletEnvAdapter(env, n_steps=n_steps, reset_env_each_episode=False, rank=rank, early_stop=json_decoder.config_data["ddpg"].get("early_stop", False))
 	return _init
 
 
