@@ -82,6 +82,8 @@ pip install -r requirements.txt
 <br>By changing some parameters, you can define different behavior during training and testing mode. 
 <br>The initial rotation gripper :
 <br>'env'/'panda_parameters'/'orientation_gripper'/'index' : 0 = 'from_initial' (set the initial orientation), 1 = 'from db' (set the orientation value contained in db file), 2 = 'from_agent' (set the orientation given by Agent<sub>o</sub>).
+<br>Early stop in training (branch `cross-q` only) :
+<br>'ddpg'/'early_stop' : true = a training episode ends at the first success, false or missing = it runs the full 'n_steps', as in the paper. The train configs of Agent<sub>o</sub> and of Agent<sub>p</sub> `reward_max` set it to true. Test mode is not affected.
 <br>The reward calculation method :
 <br>'env'/'reward_parameters'/'reward_index' : 0 = 'mean' (mean distance error), 1 = 'max' (max distance error), 2 = 'dtw' (sum distance error).
 <br>The action space :
@@ -210,6 +212,7 @@ python main_rotation_gripper.py --mode train --config_file './trains_tests/simul
 
 <br>The original code ran `mpirun -n 32`: 32 processes ("ranks"), each doing `n_episodes` episodes, all training the same agent. This branch has no MPI: `n_episodes` is the <b>total</b> unless several envs run in parallel.
 <br>Agent<sub>o</sub> runs in one env with `n_episodes` = 1920 (= 60 × 32, the paper's amount, about 4–5 min on kenobi). Its env has no physics and runs in a single process, so parallel envs would not make it faster. <b>Do not add `--n_envs`</b> here: it would multiply the 1920 episodes by N. See 'MultiAC6_GUIDE.md', Annex A.4, point 7.
+<br>With CrossQ and full 100-step episodes, it took 8 min 13 s on kenobi (17 Dec). Its config now sets `"early_stop": true`: an episode ends at the first success, often after 1 or a few steps, so the 1920 episodes give far fewer transitions and updates than 1920 × 100 (see 'MultiAC6_GUIDE.md', Annex D.6).
 
 <br>The database used is a file named 'db.txt' in the directory './trains_tests/simulation/train/Agent_o'
 <br>The neural network weights of the Agent<sub>o</sub> will be saved in the directory './trains_tests/simulation/train/Agent_o/env_rotation_gripper'
@@ -221,7 +224,8 @@ cd DDPG_GPU_MPI
 python main_json.py --mode train --config_file './trains_tests/simulation/train/Agent_p/reward_max/config.json'
 ```
 
-<br>Agent<sub>p</sub> runs 32 PyBullet simulations in parallel, like the 32 MPI ranks: `reward_max/config.json` sets `"ddpg": {"n_envs": 32, "batch_size": 4096, "gradient_steps": 1, "max_memory_size": 1000000}`, so its 100 `n_episodes` give 100 × 32 = 3200 episodes, with one update per step on 4096 samples, as the 32 MPI ranks did together. It needs about 35 GB of RAM and 32 free cores, and took about 26 h on kenobi with DDPG (not yet measured with CrossQ).
+<br>Agent<sub>p</sub> runs 32 PyBullet simulations in parallel, like the 32 MPI ranks: `reward_max/config.json` sets `"ddpg": {"n_envs": 32, "batch_size": 4096, "gradient_steps": 1, "max_memory_size": 1000000}`, so its 100 `n_episodes` give 100 × 32 = 3200 episodes, with one update per step on 4096 samples, as the 32 MPI ranks did together. It needs about 35 GB of RAM and 32 free cores, and took about 26 h on kenobi with DDPG and full 300-step episodes (not yet measured with CrossQ).
+<br>On this branch `reward_max/config.json` also sets `"early_stop": true`: an episode ends at the first success, so a run is much shorter than with full episodes (about 1 h 08 min with DDPG, before commit `a287fdc`). Remove the key, or set it to false, to train with full 300-step episodes as in the paper.
 <br>Besides `env_panda/model.zip` (the last save), training keeps `env_panda/model_best.zip` (the round with the best mean reward) and, every 5 rounds (`"checkpoint_interval": 5`), `env_panda/checkpoints/model_round_XXX.zip`. To test one of them, copy it as `model.zip` into the test folder.
 <br>`--n_envs N` on the command line replaces `mpirun -n N`: it overrides the config's `n_envs` and sets `gradient_steps` to N (`n_episodes` is then per env, as it was per rank). <b>Do not use it with `reward_max`</b>: it would add 32 updates per step on top of its `batch_size` of 4096. `reward_mean` and `reward_dtw` (the paper's reward comparison) and the `AC3` and `AC6` baselines still use `"batch_size": 128, "gradient_steps": 32`, the setting that collapsed for `reward_max` with DDPG (see 'MultiAC6_GUIDE.md', Annex A.4, point 2); the `--n_envs` example below is for them. For example, on a machine with fewer cores (the script prints a warning if the buffer cannot hold all the transitions):
 ```
