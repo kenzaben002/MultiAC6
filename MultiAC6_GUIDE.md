@@ -114,7 +114,7 @@ flowchart TD
     PE --> VTK[(frite.vtk)]
     PE --> URDF[(urdf/*.urdf)]
     MJ --> SBX["sbx DDPG<br/>(make_ddpg / load_ddpg)"]
-    SBX --> CB[EpisodeLoggerCallback] --> OUT[(mean/min/max_rewards.txt<br/>log_main_json.txt<br/>env_panda/model.zip)]
+    SBX --> CB[EpisodeLoggerCallback] --> OUT[(mean/min/max_rewards.txt<br/>log_main_json.txt<br/>env_panda/model.zip<br/>model_best.zip)]
 ```
 
 Agent<sub>o</sub> training (`main_rotation_gripper.py`) follows the same pattern with `PandaFriteEnvRotationGripper` and no PyBullet. Its output is `env_rotation_gripper/model.zip`.
@@ -155,7 +155,9 @@ Every run is one folder containing `config.json`. The code reads and writes ever
 ├── env_rotation_gripper/
 │   └── model.zip            # Agent_o (sbx). Old runs hold actor.pth + critic.pth
 ├── env_panda/
-│   └── model.zip            # Agent_p (sbx). Old runs hold actor.pth + critic.pth
+│   ├── model.zip            # Agent_p (sbx), last save. Old runs hold actor.pth + critic.pth
+│   ├── model_best.zip       # round with the best mean training reward
+│   └── checkpoints/         # model_round_XXX.zip, if ddpg.checkpoint_interval > 0
 └── (written) log_main_json.txt, log_env_rank<N>.txt, mean/min/max_rewards.txt, generate_db.txt
 ```
 
@@ -368,7 +370,7 @@ Targets: θ′ ← τθ + (1 − τ)θ′ after every update.
 | γ (discount) | 0.99 | both | Horizon of about 100 steps, long enough for multi-step shaping in a 300-step episode. |
 | τ (soft update) | 0.01 | both | 10× Lillicrap's 0.001, so targets follow faster. Chosen because the data budget per run is small. |
 | Replay size | 50,000 | `config.json` `max_memory_size` | About 170 episodes of 300 steps; holds recent data without stale early transitions. |
-| Batch | 128 | `config.json` `batch_size` | Common choice; on the old code it was per MPI rank (Annex A.4). |
+| Batch | 128 (paper); `reward_max`: 4096 | `config.json` `batch_size` | Common choice; on the old code it was per MPI rank, so one update used 32 × 128 = 4096 samples, which `reward_max` now matches with `gradient_steps` = 1 (Annex A.4, point 2). |
 | Learning starts | after `batch_size` transitions | `ddpg.py` check / `learning_starts` | Update as soon as one batch exists. |
 | Exploration | Ornstein–Uhlenbeck, μ = 0, θ = 0.15, σ = 0.3, no decay | `utils.OUNoise` / `make_action_noise` | Temporally correlated noise gives smooth exploratory gripper paths; σ = 0.3 is 30% of the action range. |
 | Gradient steps per env step | 1 | old loop / `train_freq=1, gradient_steps=1` | One update per transition. |
@@ -405,7 +407,8 @@ Paths are written as `section.key`.
 | `ddpg.batch_size`, `max_memory_size`, `log_interval`, `load` | Used by sbx. `load: true` resumes from `model.zip`. |
 | `ddpg.n_envs` | **New, optional (default 1).** Number of parallel simulations; replaces MPI ranks. With 1, `n_episodes` is the **total**, not per rank: see Annex A.4, point 7. |
 | `ddpg.gradient_steps` | **New, optional (default 1).** Gradient updates per env step. |
-| `--n_envs N` (command line) | **New, optional.** Overrides `ddpg.n_envs` and sets `gradient_steps = N`, like `mpirun -n N` did: `n_episodes` rounds of N episodes, one update per transition. Prints a warning if `max_memory_size` cannot hold all `n_episodes × n_steps × N` transitions. Works for `main_json.py` and `main_rotation_gripper.py`. |
+| `ddpg.checkpoint_interval` | **New, optional (default 0 = off).** Every N rounds, also saves the model to `checkpoints/model_round_XXX.zip` next to `model.zip`, never overwritten. `reward_max` uses 5 (20 files of about 3.4 MB). Whatever this value, the round with the best mean training reward is kept in `model_best.zip`. |
+| `--n_envs N` (command line) | **New, optional.** Overrides `ddpg.n_envs` and sets `gradient_steps = N`, like `mpirun -n N` did: `n_episodes` rounds of N episodes, one update per transition. Prints a warning if `max_memory_size` cannot hold all `n_episodes × n_steps × N` transitions. Works for `main_json.py` and `main_rotation_gripper.py`. **Do not use it with `reward_max`'s current config**: it would set `gradient_steps = 32` on top of `batch_size = 4096` (A.4 point 2). |
 | `ddpg.cuda` | **Ignored by sbx.** JAX picks the GPU if `jax[cuda]` is installed. |
 | `database.name` | Usually `db.txt`. |
 | `database.frite_parameters.parameters_array` | Families of deformations for `generate_db` (material, initial rotation, boxes, `nb_random_goal`). |
@@ -505,7 +508,7 @@ flowchart LR
 | `env.reset_env_bullet()` at each episode | `BulletEnvAdapter(reset_env_each_episode=True)` | |
 | Exploded: `break`, drop the transition, reuse the previous episode reward, reload the world | Adapter: `truncated=True`, obs and reward replaced by the last valid ones, world reloaded at the next reset. Callback: an exploded episode logs the env's previous episode reward. | One difference: a placeholder transition (s, a, r_prev, s) **is** stored, where the old code stored nothing. It is rare, but see A.6. |
 | MPI `allreduce` mean/min/max reward over ranks, rank-0 logging | `EpisodeLoggerCallback`: collects `n_envs` finished episodes, then writes one line to `mean_rewards.txt`, `min_rewards.txt`, `max_rewards.txt` and the log | Same file formats, so old plotting scripts still work. |
-| `agent.save()` every `log_interval` → `actor.pth`, `critic.pth` | `model.save(<run>/env_panda/model)` → `model.zip` | Contains actor, critic, targets, optimiser states and hyperparameters. The replay buffer is **not** included. |
+| `agent.save()` every `log_interval` → `actor.pth`, `critic.pth` | `model.save(<run>/env_panda/model)` → `model.zip`; also `model_best.zip` (best mean reward) and, with `checkpoint_interval`, `checkpoints/model_round_XXX.zip` | Contains actor, critic, targets, optimiser states and hyperparameters. The replay buffer is **not** included. Like the old code, `model.zip` is overwritten at each save, so it is the *last* model, not the best; to test the best one, copy `model_best.zip` (or a checkpoint) as `model.zip` into the test folder. |
 | `for episode in range(n_episodes)` | `model.learn(total_timesteps = n_episodes × n_steps × n_envs)` as an upper bound; the callback returns `False` after `n_episodes` logged rounds | |
 | `torch.manual_seed(seed + rank)` | `DDPG(seed=seed)` seeds JAX, NumPy and the VecEnv (each env gets seed + index) | |
 | `ddpg.cuda` | JAX device selection (automatic) | |
@@ -530,7 +533,9 @@ These come from the switch itself. Check them before comparing new results with 
      | Weight updates | 1 | **32** |
      | Target network soft updates (τ) | 1 | **32** (sbx updates the targets after every gradient step) |
 
-     The choice is kept, to match the sample count. But the weights change 32 times per step instead of once, and the targets move about 32× faster for the same τ, so results may differ from the paper. Closest to the old update, not tested: `gradient_steps = 1` with `batch_size = 4096` (1 update and 1 target update on 4096 samples, mean instead of sum).
+     With τ = 0.01, 32 target updates per step move the targets by 1 − 0.99³² ≈ 27 % of the way per step, against 1 % in the old code.
+   - **This choice failed on a long run.** With episodes running to 300 steps (commit `a287fdc`), the first full `reward_max` training stayed near −17 mean reward from round 5 to 82, then collapsed at round 83 (−54.5, then −114 to −130 until round 99), with no explosion and the gripper pushed out of its box almost every step. The old code reached 100 episodes and kept improving (paper, Table II: large unseen at 3 cm goes from 0.59 at 80 episodes to 0.89 at 100). Details: `UR5E_CHANGES_LOG.md`, benchmark section.
+   - **Current choice for `reward_max`: `gradient_steps = 1`, `batch_size = 4096`.** One update and one target update per vec-env step, on 32 × 128 = 4096 samples: the old update rhythm. The only difference left is a mean instead of a sum over the 4096 samples, which Adam mostly cancels. Learning also starts after 4096 transitions, i.e. 128 steps of the 32 envs, as each old rank started after 128. Not yet validated by a full run.
 3. **One shared replay buffer** instead of 32 private buffers of 50k each. sbx keeps one buffer per model, and all envs write into it. The old ranks never filled their 50k (Agent<sub>p</sub>: 30,000 transitions per rank; Agent<sub>o</sub>: 6,000), so nothing was ever dropped. To keep that, the shared buffer must hold all the training's transitions: `max_memory_size` is **200,000** for Agent<sub>o</sub> (192,000 transitions) and **1,000,000** for Agent<sub>p</sub> (960,000). A 50k shared buffer would keep only the last ~5 rounds of Agent<sub>p</sub>. The scripts warn when the buffer is too small (point 7).
 4. **Truncation is handled as before.** At the step limit, the stored `done` is the goal flag (point 1): `False` if the goal is not reached, so the target bootstraps from the last observation, as in the old code, which never set `done` at the step limit.
 5. **One critic output** instead of 3 identical ones. This should not matter for learning.
@@ -553,12 +558,12 @@ These come from the switch itself. Check them before comparing new results with 
      - Both ways give almost the same training (same data, same number of updates, same buffer); only the order of the episodes differs (32 interleaved or one after another). The choice is for simplicity, not results.
      - **Do not add `--n_envs` for Agent<sub>o</sub>** with this config: 1920 is already the total, so `--n_envs 32` would give 1920 × 32 episodes. To use `--n_envs 32`, set `n_episodes` back to 60.
    - **Buffer:** raised `max_memory_size` from 50,000 to **200,000**. Each old rank kept its whole history (≤ 6,000 transitions in a 50k buffer). One 50k buffer for 192,000 transitions would drop the oldest ones; 200k keeps all of them, like the old code (point 3).
-   - **Choice for Agent<sub>p</sub> (`train/Agent_p/reward_max`):** `n_envs` = **32**, `n_episodes` kept at **100**, `gradient_steps` = **32**, `max_memory_size` = **1,000,000**.
+   - **Choice for Agent<sub>p</sub> (`train/Agent_p/reward_max`):** `n_envs` = **32**, `n_episodes` kept at **100**, `max_memory_size` = **1,000,000**. First `gradient_steps` = 32 with `batch_size` = 128 (the points below), now `gradient_steps` = **1** with `batch_size` = **4096** after the collapse of point 2.
      - The callback stops after `n_episodes` rounds of `n_envs` episodes, so 100 × 32 = **3200 episodes**, the paper's amount.
      - Why parallel here and not for Agent<sub>o</sub>: 3200 episodes × 300 steps of soft-body physics in one process would take about 32× longer. kenobi has 128 cores and about 113 GB free, and each env uses about 1.1 GB, so 32 envs (≈ 35 GB) fit and leave cores for other users.
-     - `gradient_steps = n_envs`: one vec-env step brings 32 transitions; 32 updates of 128 samples restore the old sample count per transition (point 2). The updates are cheap next to the physics.
+     - `gradient_steps = n_envs` (first choice): one vec-env step brings 32 transitions; 32 updates of 128 samples restore the old sample count per transition, but not the number of updates (point 2). `batch_size = 4096` with `gradient_steps = 1` restores both.
      - Buffer: up to 3200 × 300 = 960,000 transitions; 1,000,000 keeps them all (old: 32 × 50,000 = 1.6M across the ranks, point 3).
-     - `reward_mean`, `reward_dtw` and the baselines `AC3` and `AC6` use the same training settings (100 rounds × 32 envs, `gradient_steps` 32, 1M buffer, `load: false`), so the paper's comparisons (reward functions in Table II, AC3/AC6 "under the same conditions") differ only in what is compared. On `main`, `reward_dtw`, `AC3` and `AC6` had `n_episodes: 25` with `load: true` (perhaps 4 resumed runs of 25); they now train the paper's 100 episodes in one run. `--n_envs N` overrides `n_envs` and `gradient_steps` for one run.
+     - `reward_mean`, `reward_dtw` and the baselines `AC3` and `AC6` still have `gradient_steps` 32 and `batch_size` 128: switch them to 1 and 4096 once a `reward_max` run validates it, so that the comparisons keep the same settings. Otherwise they use the same training settings (100 rounds × 32 envs, 1M buffer, `load: false`), so the paper's comparisons (reward functions in Table II, AC3/AC6 "under the same conditions") differ only in what is compared. On `main`, `reward_dtw`, `AC3` and `AC6` had `n_episodes: 25` with `load: true` (perhaps 4 resumed runs of 25); they now train the paper's 100 episodes in one run. `--n_envs N` overrides `n_envs` and `gradient_steps` for one run.
      - `--gui true` forces 1 env and `gradient_steps = 1`, so a GUI run still does 1 update per transition.
      - Check first with a short run (`n_episodes = 1` in a copy of the folder): it shows that the 32 envs start and how long one round takes; the full run takes about 100 × that.
 
@@ -572,7 +577,7 @@ The sbx code cannot read them directly. There are two options:
 
 - Done: Agent<sub>p</sub> train, test and test_real; Agent<sub>o</sub> train and test; frozen Agent<sub>o</sub> inside the env; parallel envs; logging files compatible with the old format.
 - Not done: `main_test_database_json.py`, `main_box.py`, the `.pth` → `.zip` conversion, the README commands, and checkpoints of the replay buffer for resuming (`model.save_replay_buffer` exists in SB3 if needed).
-- Decided: no early termination, episodes last `n_steps` as before (A.4.1); `gradient_steps = n_envs`, kept to match the sample count (A.4.2).
+- Decided: no early termination, episodes last `n_steps` as before (A.4.1); for `reward_max`, `gradient_steps = 1` with `batch_size = 4096`, the old update rhythm, after `gradient_steps = n_envs` collapsed (A.4.2).
 - Worth deciding: exploded-step handling (skip storing it entirely, for example by raising and catching in a custom VecEnv, if you want the exact old behaviour).
 
 ---
