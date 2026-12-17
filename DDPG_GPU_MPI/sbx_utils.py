@@ -150,14 +150,24 @@ class EpisodeLoggerCallback(BaseCallback):
 	the mean / min / max episode reward in mean_rewards.txt, min_rewards.txt, max_rewards.txt.
 	Saves the model every log_interval of those episodes, and stops training after n_episodes.
 	An exploded episode takes the reward of the previous episode of the same env (as before).
+
+	Each save overwrites save_path (model.zip), so two more copies are kept, so that a
+	good model is not lost if training later degrades:
+	  - <save_path>_best.zip : the model of the round with the highest mean reward so far;
+	  - checkpoints/model_round_XXX.zip next to save_path, every checkpoint_interval
+	    rounds (0 = none, the default).
 	"""
 
-	def __init__(self, n_envs, n_episodes, log_interval, save_path, log_dir, file_log, verbose=0):
+	def __init__(self, n_envs, n_episodes, log_interval, save_path, log_dir, file_log, checkpoint_interval=0, verbose=0):
 		super().__init__(verbose)
 		self.n_envs = n_envs
 		self.n_episodes = n_episodes
 		self.log_interval = log_interval
 		self.save_path = save_path
+		self.best_path = save_path + "_best"
+		self.best_mean_reward = -np.inf
+		self.checkpoint_interval = checkpoint_interval
+		self.checkpoint_dir = os.path.join(os.path.dirname(save_path), "checkpoints")
 		self.file_log = file_log
 		self.f_mean_rewards = open(os.path.join(log_dir, "mean_rewards.txt"), "w+")
 		self.f_max_rewards = open(os.path.join(log_dir, "max_rewards.txt"), "w+")
@@ -203,6 +213,21 @@ class EpisodeLoggerCallback(BaseCallback):
 
 		if self.episode % self.log_interval == 0:
 			save_model(self.model, self.save_path)
+
+		# best round so far (training reward, with exploration noise)
+		if mean_reward > self.best_mean_reward:
+			self.best_mean_reward = mean_reward
+			self.model.save(self.best_path)
+			self.file_log.write('=> best model so far: episode {}, mean reward {:.3f}, saved to {}.zip\n'.format(self.episode, mean_reward, self.best_path))
+			self.file_log.flush()
+
+		# one file per checkpoint, never overwritten
+		if self.checkpoint_interval > 0 and (self.episode + 1) % self.checkpoint_interval == 0:
+			os.makedirs(self.checkpoint_dir, exist_ok=True)
+			checkpoint_path = os.path.join(self.checkpoint_dir, "model_round_{:03d}".format(self.episode))
+			self.model.save(checkpoint_path)
+			self.file_log.write('=> checkpoint: episode {}, mean reward {:.3f}, saved to {}.zip\n'.format(self.episode, mean_reward, checkpoint_path))
+			self.file_log.flush()
 
 		self.episode += 1
 

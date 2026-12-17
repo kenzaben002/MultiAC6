@@ -314,7 +314,7 @@ def main():
 			model = make_ddpg(vec_env, ddpg_config, ddpg_n_envs, seed=env_random_seed)
 
 		# writes mean/min/max_rewards.txt, saves every log_interval episodes, stops after n_episodes
-		callback = EpisodeLoggerCallback(n_envs=ddpg_n_envs, n_episodes=n_episodes, log_interval=ddpg_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log)
+		callback = EpisodeLoggerCallback(n_envs=ddpg_n_envs, n_episodes=n_episodes, log_interval=ddpg_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log, checkpoint_interval=ddpg_config.get("checkpoint_interval", 0))
 
 		wandb.init(project="multiac6", name=args.config_file, config=json_decoder.config_data)
 
