@@ -1,10 +1,12 @@
 # MultiAC6: a guide to the repository
 
-Branch: `sbx-work`. State described: commit `ef6f5c6` ("Add .gitignore"), 2026-12-11, plus the **uncommitted switch of the simulated robot from the Franka Panda to a UR5e with a Robotiq Hand-E gripper** (Annex C).
+Branch: `cross-q` (Annex D), made from `sbx-work`. State described for `sbx-work`: commit `ef6f5c6` ("Add .gitignore"), 2026-12-11, plus the **uncommitted switch of the simulated robot from the Franka Panda to a UR5e with a Robotiq Hand-E gripper** (Annex C).
 
 MultiAC6 trains two reinforcement learning (RL) agents that work together to deform a soft foam tube held by a robot arm. The paper used a Franka Panda; on this branch the simulation now uses a UR5e (Annex C). Agent<sub>o</sub> picks the gripper's starting orientation once. Agent<sub>p</sub> then moves the gripper step by step until four tracked points on the tube match a target shape. The paper is Daniel et al., *Multi Actor-Critic DDPG for Robot Action Space Decomposition*, IEEE RA-L 9(2), 2024.
 
-On `main`, both agents were trained with a hand-written PyTorch DDPG run in parallel over MPI. On this branch they are trained with the DDPG from **sbx** (Stable Baselines Jax). Annex A covers that migration, Annex B explains sbx, and Annex C covers the robot switch.
+On `main`, both agents were trained with a hand-written PyTorch DDPG run in parallel over MPI. On `sbx-work` they are trained with the DDPG from **sbx** (Stable Baselines Jax). Annex A covers that migration, Annex B explains sbx, and Annex C covers the robot switch.
+
+**Branch `cross-q`:** a copy of `sbx-work` where both agents are trained and loaded with sbx's **CrossQ** instead of its DDPG, to compare the two; `sbx-work` keeps the DDPG version. Annex D covers this switch. Sections 1 to 9 and Annexes A to C describe the DDPG version; where they differ on `cross-q`, Annex D says so.
 
 ---
 
@@ -22,6 +24,7 @@ On `main`, both agents were trained with a hand-written PyTorch DDPG run in para
 - [Annex A: from the hand-written DDPG to sbx](#annex-a-from-the-hand-written-ddpg-to-sbx)
 - [Annex B: how sbx works and what it needs](#annex-b-how-sbx-works-and-what-it-needs)
 - [Annex C: switching the simulated robot to the UR5e](#annex-c-switching-the-simulated-robot-to-the-ur5e)
+- [Annex D: from sbx DDPG to sbx CrossQ (branch `cross-q`)](#annex-d-from-sbx-ddpg-to-sbx-crossq-branch-cross-q)
 
 ---
 
@@ -31,8 +34,8 @@ On `main`, both agents were trained with a hand-written PyTorch DDPG run in para
 flowchart LR
     DB[(db.txt<br/>target shapes +<br/>tube/gripper params)] --> ENV
     subgraph Episode
-      AO[Agent_o<br/>DDPG, 18 → 3<br/>runs once at reset] -->|initial gripper<br/>Euler angles| ENV[PandaFriteEnvComplete<br/>PyBullet: UR5e + soft tube]
-      ENV -->|obs: gripper pos/vel,<br/>4 tracked points, 4 goal points| AP[Agent_p<br/>DDPG, 30 → 3<br/>runs every step]
+      AO[Agent_o<br/>CrossQ, 18 → 3<br/>runs once at reset] -->|initial gripper<br/>Euler angles| ENV[PandaFriteEnvComplete<br/>PyBullet: UR5e + soft tube]
+      ENV -->|obs: gripper pos/vel,<br/>4 tracked points, 4 goal points| AP[Agent_p<br/>CrossQ, 30 → 3<br/>runs every step]
       AP -->|Δ position in [-1,1]³| ENV
     end
     ENV -->|reward = −max distance<br/>done if < threshold| AP
@@ -64,9 +67,9 @@ flowchart LR
 
 | File | Role | Uses | Used by |
 |---|---|---|---|
-| `main_json.py` | **Main entry point for Agent<sub>p</sub>** (and for MultiAC6 as a whole). Modes: `train`, `test`, `test_real`, `generate_db`. Builds the env, trains or loads an sbx DDPG, logs results. | `sbx_utils`, `database_frite`, `json_decoder`, `environment`, reward wrappers | you (CLI) |
+| `main_json.py` | **Main entry point for Agent<sub>p</sub>** (and for MultiAC6 as a whole). Modes: `train`, `test`, `test_real`, `generate_db`. Builds the env, trains or loads an sbx CrossQ (DDPG on `sbx-work`), logs results. | `sbx_utils`, `database_frite`, `json_decoder`, `environment`, reward wrappers | you (CLI) |
 | `main_rotation_gripper.py` | **Entry point for Agent<sub>o</sub>**. Modes: `train`, `test`. Its env is pure NumPy with no physics. | `sbx_utils`, `database_frite`, `json_decoder`, `PandaFriteEnvRotationGripper` | you (CLI) |
-| `sbx_utils.py` | **New on this branch.** The glue between the custom envs and sbx: `BulletEnvAdapter`, `EpisodeLoggerCallback`, `make_ddpg`, `load_ddpg`, `save_model`, `predict`, and the OU noise. | `sbx`, `stable_baselines3`, `gymnasium` | both `main_*.py` |
+| `sbx_utils.py` | **New on this branch.** The glue between the custom envs and sbx: `BulletEnvAdapter`, `EpisodeLoggerCallback`, `make_crossq`, `load_crossq`, `save_model`, `predict` (on `sbx-work`: `make_ddpg`, `load_ddpg` and the OU noise). | `sbx`, `stable_baselines3`, `gymnasium` | both `main_*.py` |
 | `database_frite.py` | `Database_Frite`: loads `db.txt` into a dict keyed by the 18-value parameter tuple, samples random targets, and generates new databases by moving the simulated gripper to random points. | the env (via `set_env`) | mains, envs |
 | `json_decoder.py` | `JsonDecoder`: loads `config.json`. `config_dir_name` (the folder that holds the config) is the base path for **every** other file: db, vtk, weights, logs. | — | everything |
 | `ddpg.py` | **Legacy.** Hand-written PyTorch `DDPGagent` (actor, critic, targets, replay memory, MPI gradient sync). The two main scripts no longer use it. | `models`, `utils`, `mpi4py`, `torch` | `main_box.py`, `main_test_database_json.py` |
@@ -110,10 +113,10 @@ flowchart TD
     PE -->|builds once| IK[ik_dh_ur5e.IK_DH_UR5e]
     PA --> IK
     PE --> DBF[database_frite.Database_Frite] --> DBT[(db.txt)]
-    PE -->|orientation index = 2| AO["sbx DDPG.load<br/>env_rotation_gripper/model.zip"]
+    PE -->|orientation index = 2| AO["sbx CrossQ.load<br/>env_rotation_gripper/model.zip"]
     PE --> VTK[(frite.vtk)]
     PE --> URDF[(urdf/*.urdf)]
-    MJ --> SBX["sbx DDPG<br/>(make_ddpg / load_ddpg)"]
+    MJ --> SBX["sbx CrossQ<br/>(make_crossq / load_crossq)"]
     SBX --> CB[EpisodeLoggerCallback] --> OUT[(mean/min/max_rewards.txt<br/>log_main_json.txt<br/>env_panda/model.zip<br/>model_best.zip)]
 ```
 
@@ -321,7 +324,7 @@ Here dᵢ is the Euclidean distance between tracked point i and its goal. The re
 
 ```mermaid
 sequenceDiagram
-    participant SBX as sbx DDPG
+    participant SBX as sbx CrossQ
     participant AD as BulletEnvAdapter
     participant W as Reward wrapper
     participant E as PandaFriteEnvComplete
@@ -331,7 +334,7 @@ sequenceDiagram
     W->>E: sample target, set params, Agent_o orientation
     W-->>AD: obs, initial_error
     loop until n_steps / exploded (done does not stop it)
-      SBX->>AD: step(actor(obs) + OU noise)
+      SBX->>AD: step(a sampled from the policy π(·|obs))
       AD->>W: step_bullet(a)
       W->>E: IK move, wait for the tube to settle
       W-->>AD: obs, −max d, done, info
@@ -360,6 +363,8 @@ Actor: maximise Q(s, μ(s)).
 Targets: θ′ ← τθ + (1 − τ)θ′ after every update.
 
 ### 6.3 Hyperparameters (identical in the old and the sbx code)
+
+On `cross-q`, CrossQ keeps every value of this table except τ and the OU noise, which it does not have; it adds its own (Annex D.3).
 
 | Parameter | Value | Where set | Why this value |
 |---|---|---|---|
@@ -674,6 +679,8 @@ model = SAC("MlpPolicy", vec_env, **kw)                    # stochastic, no exte
 
 `qf_learning_rate` is accepted by these algorithms too. SAC ignores `action_noise`. `load_ddpg` would need the same class change.
 
+The branch `cross-q` does this with CrossQ: see Annex D.
+
 ---
 
 # Annex C: switching the simulated robot to the UR5e
@@ -771,6 +778,68 @@ Run from `DDPG_GPU_MPI/`, in the Python environment that has PyBullet.
 **Housekeeping**
 - [ ] `git status` shows only the intended changes: `panda_robot.py`, `panda_frite_env_complete.py`, `urdf/ur5e/`, this guide.
 - [ ] Commit once the checks above pass.
+
+---
+
+# Annex D: from sbx DDPG to sbx CrossQ (branch `cross-q`)
+
+The branch `cross-q` was made from `sbx-work` at commit `03229c6`. It changes only the learning algorithm: the environments, the adapter, the replay buffer, the logging callback and the config files are the same. `sbx-work` keeps the DDPG version for comparison.
+
+### D.1 What CrossQ is
+
+CrossQ (Bhatt et al., ICLR 2024) is built on SAC:
+- **Stochastic policy with entropy bonus.** The actor outputs a Gaussian, squashed by tanh to [−1, 1]. Training samples actions from it, so exploration comes from the policy itself; no external noise is added. The entropy weight `ent_coef` is tuned automatically towards a target entropy of −dim(A) (−3 here).
+- **2 critics**, and the target uses the smaller of the two Q values, which limits Q overestimation (DDPG has 1 critic).
+- **No target network.** The critic is evaluated on (s, a) and (s′, a′) in the **same** forward pass, with the two batches concatenated, and the target value is taken from that pass with its gradient stopped.
+- **Batch Renormalization** in the critic and the actor. Because (s, a) and (s′, a′) go through the network together, the normalisation statistics cover both, which is what lets CrossQ drop the target network. BatchRenorm acts as plain BatchNorm for its first `renorm_warmup_steps` (100,000) gradient steps.
+- Adam with β<sub>1</sub> = 0.5 (instead of 0.9), as in the CrossQ paper.
+
+Its paper reports SAC-level or better results with fewer gradient steps per transition. Whether it helps here is what this branch is for.
+
+### D.2 What changed, file by file
+
+| File | Change |
+|---|---|
+| `sbx_utils.py` | `from sbx import CrossQ` instead of `DDPG`. `make_ddpg`, `load_ddpg`, `ddpg_kwargs` become `make_crossq`, `load_crossq`, `crossq_kwargs`. `make_action_noise` (OU noise) is removed. |
+| `main_json.py`, `main_rotation_gripper.py` | Call `make_crossq` / `load_crossq`; the parameter printout says "CrossQ (sbx) PARAMETERS". Nothing else. |
+| `gym_panda_frite/envs/panda_frite_env_complete.py` | The frozen Agent<sub>o</sub> is loaded with `CrossQ.load(env_rotation_gripper/model.zip)`. |
+| Config files | Unchanged. The section keeps its name `"ddpg"`; `batch_size`, `max_memory_size`, `gradient_steps`, `n_envs`, `checkpoint_interval`, `log_interval` and `load` mean the same. |
+
+Unchanged on purpose: `BulletEnvAdapter`, `GoalDoneReplayBuffer` (stored `done` = goal reached, Annex A.4 point 1), `EpisodeLoggerCallback` (same log files, `model_best.zip`, checkpoints), `resolve_n_envs`, `predict`.
+
+### D.3 Hyperparameters
+
+| Parameter | DDPG (`sbx-work`) | CrossQ (`cross-q`) | Note |
+|---|---|---|---|
+| Actor learning rate | 1e-4 | 1e-4 | Kept. CrossQ default: 1e-3. |
+| Critic learning rate | 1e-3 | 1e-3 | Kept (`qf_learning_rate`). |
+| Hidden layers | [256, 256], actor and critic | [256, 256], actor and critics | Kept. CrossQ default for the critics: [1024, 1024] (paper: [2048, 2048]). |
+| γ | 0.99 | 0.99 | Kept. |
+| Batch, buffer, gradient steps | from `config.json` | from `config.json` | Kept, with the same `--n_envs` rule (Annex A.4). |
+| Learning starts | `batch_size` | `batch_size` | Kept. CrossQ default: 100. |
+| Actor update | every critic update | every critic update (`policy_delay=1`) | Kept. CrossQ default: every 3. |
+| Stored `done` | goal reached | goal reached | Kept (`GoalDoneReplayBuffer`). |
+| τ | 0.01 | none | CrossQ has no target network. |
+| Exploration | OU noise, σ = 0.3, θ = 0.15 | sampled from the policy, `ent_coef="auto"` | CrossQ explores by itself. |
+| Critics | 1 | 2 (min of the two) | CrossQ default. |
+| Normalisation | none | BatchRenorm, momentum 0.99, warm-up 100,000 gradient steps | CrossQ default. |
+| Adam β<sub>1</sub> | 0.9 | 0.5 | CrossQ default. |
+
+Test mode (`predict`, `deterministic=True`) uses the policy's mode, the tanh of the Gaussian's mean, with no sampling: the same role as DDPG's actor output without noise.
+
+**BatchRenorm warm-up versus the training length:** Agent<sub>p</sub> `reward_max` does 100 rounds × 300 steps = 30,000 vec-env steps, so 30,000 gradient steps with `gradient_steps` = 1. That is less than the 100,000 warm-up steps, so its BatchRenorm acts as plain BatchNorm for the whole training. Agent<sub>o</sub> (1920 × 100 = 192,000 steps) goes past it. This is CrossQ's default and is not changed; `policy_kwargs=dict(renorm_warmup_steps=...)` would change it.
+
+### D.4 Before comparing with DDPG
+
+1. **Retrain both agents.** The DDPG `model.zip` files of `sbx-work` and the `.pth` files of `main` do not load with CrossQ. Train Agent<sub>o</sub> first: with orientation index 2, the Agent<sub>p</sub> env loads Agent<sub>o</sub> with `CrossQ.load`, and copy it into the Agent<sub>p</sub> train and test folders as before.
+2. **Check that sbx has CrossQ** where you train: `python -c "from sbx import CrossQ; import sbx; print(sbx.__version__)"`. The code was written against sbx 0.28.
+3. **Short run first**: `n_episodes = 1` in a copy of the run folder, to check that training starts and how long a round takes.
+4. **Same configs on both branches** for a fair comparison: train the same run folder with the same seed on `sbx-work` and on `cross-q`, then test both on the 6 MultiAC6 tests (small, medium, large × 5 cm, 3 cm).
+
+### D.5 Status
+
+- Done: both agents train and load with CrossQ; the four Python files compile.
+- Not run yet: no CrossQ training or test has been made (sbx is not installed on the PC where the change was written).
 
 ---
 
