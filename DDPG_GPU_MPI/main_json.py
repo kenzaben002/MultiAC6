@@ -32,7 +32,7 @@ from datetime import datetime
 import pybullet as p
 
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
-from sbx_utils import BulletEnvAdapter, EpisodeLoggerCallback, make_ddpg, load_ddpg, save_model, predict, resolve_n_envs, warn_if_buffer_too_small
+from sbx_utils import BulletEnvAdapter, EpisodeLoggerCallback, make_crossq, load_crossq, save_model, predict, resolve_n_envs, warn_if_buffer_too_small
 
 import gym_panda_frite
 from database_frite import Database_Frite
@@ -115,7 +115,7 @@ def main():
 	# number of simulations trained in parallel (replaces the MPI ranks) : --n_envs, else config, else 1
 	ddpg_n_envs = resolve_n_envs(ddpg_config, args.n_envs, gui=args.gui)
 
-	print("** DDPG (sbx) PARAMETERS **")
+	print("** CrossQ (sbx) PARAMETERS **")
 	print("ddpg_batch_size = {}".format(ddpg_batch_size))
 	print("ddpg_max_memory_size = {}".format(ddpg_max_memory_size))
 	print("ddpg_log_interval = {}".format(ddpg_log_interval))
@@ -151,7 +151,7 @@ def main():
 		
 		file_log.write("mode test !\n")
 		
-		model = load_ddpg(model_path)
+		model = load_crossq(model_path)
 		n_episodes = json_decoder.config_data["env_test"]["n_episodes"]
 		n_steps = json_decoder.config_data["env_test"]["n_steps"]
 		do_reset_env = json_decoder.config_data["env"]["do_reset_env"]
@@ -309,9 +309,9 @@ def main():
 			vec_env = SubprocVecEnv(env_fns, start_method="spawn")
 
 		if ddpg_load:
-			model = load_ddpg(model_path, vec_env=vec_env, ddpg_config=ddpg_config, n_envs=ddpg_n_envs)
+			model = load_crossq(model_path, vec_env=vec_env, ddpg_config=ddpg_config, n_envs=ddpg_n_envs)
 		else:
-			model = make_ddpg(vec_env, ddpg_config, ddpg_n_envs, seed=env_random_seed)
+			model = make_crossq(vec_env, ddpg_config, ddpg_n_envs, seed=env_random_seed)
 
 		# writes mean/min/max_rewards.txt, saves every log_interval episodes, stops after n_episodes
 		callback = EpisodeLoggerCallback(n_envs=ddpg_n_envs, n_episodes=n_episodes, log_interval=ddpg_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log, checkpoint_interval=ddpg_config.get("checkpoint_interval", 0))
@@ -333,7 +333,7 @@ def main():
 	elif args.mode == 'test_real':
 		print("TEST REAL MODE !")
 
-		model = load_ddpg(model_path)
+		model = load_crossq(model_path)
 
 		file_log.write("mode test real !\n")
 

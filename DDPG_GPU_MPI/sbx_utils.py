@@ -1,12 +1,12 @@
 """
-Helpers to train / run the agents with the DDPG of sbx (Stable Baselines Jax).
+Helpers to train / run the agents with the CrossQ of sbx (Stable Baselines Jax).
 
 - BulletEnvAdapter : turns a gym_panda_frite env (reset_bullet / step_bullet API)
   into a standard gymnasium.Env usable by sbx.
 - EpisodeLoggerCallback : writes mean/min/max rewards files, log file,
   periodic saves, and stops after a given number of episodes.
-- make_ddpg / load_ddpg : create or load an sbx DDPG with the hyperparameters
-  of the old hand-written PyTorch DDPG.
+- make_crossq / load_crossq : create or load an sbx CrossQ with the hyperparameters
+  of the old hand-written PyTorch DDPG, where CrossQ has the same ones.
 
 IMPORTANT : this module imports JAX (through sbx). The JAX GPU memory env
 variables must be set BEFORE importing it (see top of main_*.py).
@@ -20,8 +20,7 @@ from gymnasium import spaces as gym_spaces
 
 from stable_baselines3.common.buffers import ReplayBuffer
 from stable_baselines3.common.callbacks import BaseCallback
-from stable_baselines3.common.noise import OrnsteinUhlenbeckActionNoise, VectorizedActionNoise
-from sbx import DDPG
+from sbx import CrossQ
 
 
 def to_gymnasium_box(space):
@@ -261,16 +260,12 @@ def warn_if_buffer_too_small(ddpg_config, n_episodes, n_steps, n_envs):
 		print("WARNING : max_memory_size = {} < {} transitions of this training, the oldest will be dropped".format(ddpg_config["max_memory_size"], n_transitions))
 
 
-def make_action_noise(num_actions, n_envs):
-	# same OU noise as the old utils.OUNoise (mu=0, theta=0.15, sigma=0.3)
-	noise = OrnsteinUhlenbeckActionNoise(mean=np.zeros(num_actions), sigma=0.3 * np.ones(num_actions), theta=0.15, dt=1.0)
-	if n_envs > 1:
-		noise = VectorizedActionNoise(noise, n_envs)
-	return noise
-
-
-def ddpg_kwargs(ddpg_config, n_envs):
-	# hyperparameters of the old hand-written DDPG (ddpg.py)
+def crossq_kwargs(ddpg_config):
+	# Same hyperparameters as the old hand-written DDPG (ddpg.py) wherever CrossQ has them.
+	# CrossQ has no target network (so no tau) and explores with its own stochastic
+	# policy and entropy bonus (ent_coef="auto"), so no OU noise is added.
+	# CrossQ's own internals are kept: BatchRenorm in actor and critic, 2 critics,
+	# Adam with beta1 = 0.5.
 	batch_size = ddpg_config["batch_size"]
 	return dict(
 		learning_rate=1e-4,                 # actor
@@ -280,26 +275,24 @@ def ddpg_kwargs(ddpg_config, n_envs):
 		replay_buffer_kwargs=dict(handle_timeout_termination=False),
 		learning_starts=batch_size,         # old code : update only if len(memory) > batch_size
 		batch_size=batch_size,
-		tau=1e-2,
 		gamma=0.99,
 		train_freq=1,
 		gradient_steps=ddpg_config.get("gradient_steps", 1),
-		policy_kwargs=dict(net_arch=[256, 256]),
+		policy_delay=1,                     # actor updated at every critic update, as in the old DDPG (CrossQ default: 3)
+		policy_kwargs=dict(net_arch=[256, 256]),   # actor and critics (CrossQ default: critics [1024, 1024])
 	)
 
 
-def make_ddpg(vec_env, ddpg_config, n_envs, seed):
-	return DDPG("MlpPolicy", vec_env, action_noise=make_action_noise(vec_env.action_space.shape[0], n_envs), seed=seed, verbose=0, **ddpg_kwargs(ddpg_config, n_envs))
+def make_crossq(vec_env, ddpg_config, n_envs, seed):
+	return CrossQ("MlpPolicy", vec_env, seed=seed, verbose=0, **crossq_kwargs(ddpg_config))
 
 
-def load_ddpg(path, vec_env=None, ddpg_config=None, n_envs=1):
-	"""Load a saved sbx DDPG (path with or without .zip). Give vec_env + ddpg_config to continue training."""
+def load_crossq(path, vec_env=None, ddpg_config=None, n_envs=1):
+	"""Load a saved sbx CrossQ (path with or without .zip). Give vec_env + ddpg_config to continue training."""
 	if vec_env is None:
-		model = DDPG.load(path)
+		model = CrossQ.load(path)
 	else:
-		# Same buffer as make_ddpg, also for models saved before GoalDoneReplayBuffer existed
-		model = DDPG.load(path, env=vec_env, replay_buffer_class=GoalDoneReplayBuffer, replay_buffer_kwargs=dict(handle_timeout_termination=False))
-		model.action_noise = make_action_noise(vec_env.action_space.shape[0], n_envs)
+		model = CrossQ.load(path, env=vec_env, replay_buffer_class=GoalDoneReplayBuffer, replay_buffer_kwargs=dict(handle_timeout_termination=False))
 	print("====================================")
 	print("model has been loaded from {}".format(path))
 	print("====================================")
@@ -315,6 +308,6 @@ def save_model(model, path):
 
 
 def predict(model, state):
-	"""Deterministic action (no noise), same role as the old DDPGagent.get_action()."""
+	"""Deterministic action (mode of the policy, no sampling), same role as the old DDPGagent.get_action()."""
 	action, _ = model.predict(np.asarray(state, dtype=np.float32), deterministic=True)
 	return action

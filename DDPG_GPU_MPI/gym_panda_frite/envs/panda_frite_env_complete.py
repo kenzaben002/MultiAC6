@@ -35,7 +35,7 @@ from gym_panda_frite.envs.ik_dh_ur5e import IK_DH_UR5e
 # JAX GPU memory : disable the default 75% preallocation (only effective if jax is not yet initialized)
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 # os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = ".75"  # uncomment to cap JAX to 75% of the GPU instead
-from sbx import DDPG
+from sbx import CrossQ
 
 # FOR ROS ONLY ==============
 """
@@ -224,11 +224,11 @@ class PandaFriteEnvComplete(gym.Env):
 	
 	
 	def create_agent_rotation_gripper(self):
-		# Load the trained (frozen) sbx DDPG Agent of Rotation Gripper (trained with main_rotation_gripper.py)
+		# Load the trained (frozen) sbx CrossQ Agent of Rotation Gripper (trained with main_rotation_gripper.py)
 		model_path = self.json_decoder.config_dir_name + 'env_rotation_gripper/model.zip'
 		if not os.path.isfile(model_path):
 			raise RuntimeError("=> Rotation gripper sbx model does not exist : " + model_path + " (train it with main_rotation_gripper.py)")
-		self.agent_rotation_gripper = DDPG.load(model_path)
+		self.agent_rotation_gripper = CrossQ.load(model_path)
 		print("rotation gripper agent loaded from {}".format(model_path))
 
 	def predict_gripper_orientation(self, state_rotation_gripper):
