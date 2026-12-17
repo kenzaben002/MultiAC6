@@ -412,6 +412,7 @@ Paths are written as `section.key`.
 | `ddpg.batch_size`, `max_memory_size`, `log_interval`, `load` | Used by sbx. `load: true` resumes from `model.zip`. |
 | `ddpg.n_envs` | **New, optional (default 1).** Number of parallel simulations; replaces MPI ranks. With 1, `n_episodes` is the **total**, not per rank: see Annex A.4, point 7. |
 | `ddpg.gradient_steps` | **New, optional (default 1).** Gradient updates per env step. |
+| `ddpg.early_stop` | **Branch `cross-q` only, optional (default false).** `true`: a training episode ends at the first success (`terminated=True`). `false`: it runs the full `n_steps`, as in the paper. Set to `true` in `train/Agent_o` and `train/Agent_p/reward_max`. Test mode is not affected. See Annex D.6. |
 | `ddpg.checkpoint_interval` | **New, optional (default 0 = off).** Every N rounds, also saves the model to `checkpoints/model_round_XXX.zip` next to `model.zip`, never overwritten. `reward_max` uses 5 (20 files of about 3.4 MB). Whatever this value, the round with the best mean training reward is kept in `model_best.zip`. |
 | `--n_envs N` (command line) | **New, optional.** Overrides `ddpg.n_envs` and sets `gradient_steps = N`, like `mpirun -n N` did: `n_episodes` rounds of N episodes, one update per transition. Prints a warning if `max_memory_size` cannot hold all `n_episodes × n_steps × N` transitions. Works for `main_json.py` and `main_rotation_gripper.py`. **Do not use it with `reward_max`'s current config**: it would set `gradient_steps = 32` on top of `batch_size = 4096` (A.4 point 2). |
 | `ddpg.cuda` | **Ignored by sbx.** JAX picks the GPU if `jax[cuda]` is installed. |
@@ -526,6 +527,7 @@ These come from the switch itself. Check them before comparing new results with 
    - **Why:** the first version returned `terminated=True` on success. Agent<sub>p</sub> (`reward_max`) then trained in about 2 h instead of the paper's 2.5 days: the callback stops after 3200 *episodes*, and those episodes were much shorter than 300 steps, so the run did far fewer steps, with no data about holding the shape.
    - **`done` in the buffer, as before:** in sbx, `terminated` both ends the episode and is the `done` stored in the buffer. With `terminated=False` alone, the buffer would never get `done=True`. The old code stored `done=True` at every step where the goal was reached (target `r`, no future value), while the episode went on. `GoalDoneReplayBuffer` (`sbx_utils.py`) restores that: its `add()` stores `info['goal_reached']` as `done`. It is set in `ddpg_kwargs` (so in `make_ddpg`) and in `load_ddpg`, with `handle_timeout_termination=False`, so the stored `done` is exactly the goal flag, also at step 300, like the old `memory.push(..., done)`.
    - Test mode is not affected: it calls `step_bullet` directly and still stops counting at `done`.
+   - On branch `cross-q`, ending on success is back as an option, `ddpg.early_stop` (Annex D.6).
 2. **Update-to-data ratio and effective batch.**
    - Old: for each step of all 32 ranks, there was 1 synchronised update with gradients summed over 32 × 128 samples.
    - New: for each vec-env step (n_envs transitions), there is 1 update on 128 samples from the shared buffer.
@@ -783,7 +785,7 @@ Run from `DDPG_GPU_MPI/`, in the Python environment that has PyBullet.
 
 # Annex D: from sbx DDPG to sbx CrossQ (branch `cross-q`)
 
-The branch `cross-q` was made from `sbx-work` at commit `03229c6`. It changes only the learning algorithm: the environments, the adapter, the replay buffer, the logging callback and the config files are the same. `sbx-work` keeps the DDPG version for comparison.
+The branch `cross-q` was made from `sbx-work` at commit `03229c6`. It changes the learning algorithm (D.1 to D.5) and adds an early-stop option (D.6): the environments, the replay buffer and the logging callback are the same. `sbx-work` keeps the DDPG version for comparison.
 
 ### D.1 What CrossQ is
 
@@ -803,7 +805,7 @@ Its paper reports SAC-level or better results with fewer gradient steps per tran
 | `sbx_utils.py` | `from sbx import CrossQ` instead of `DDPG`. `make_ddpg`, `load_ddpg`, `ddpg_kwargs` become `make_crossq`, `load_crossq`, `crossq_kwargs`. `make_action_noise` (OU noise) is removed. |
 | `main_json.py`, `main_rotation_gripper.py` | Call `make_crossq` / `load_crossq`; the parameter printout says "CrossQ (sbx) PARAMETERS". Nothing else. |
 | `gym_panda_frite/envs/panda_frite_env_complete.py` | The frozen Agent<sub>o</sub> is loaded with `CrossQ.load(env_rotation_gripper/model.zip)`. |
-| Config files | Unchanged. The section keeps its name `"ddpg"`; `batch_size`, `max_memory_size`, `gradient_steps`, `n_envs`, `checkpoint_interval`, `log_interval` and `load` mean the same. |
+| Config files | The section keeps its name `"ddpg"`; `batch_size`, `max_memory_size`, `gradient_steps`, `n_envs`, `checkpoint_interval`, `log_interval` and `load` mean the same. One new key, `early_stop` (D.6). |
 
 Unchanged on purpose: `BulletEnvAdapter`, `GoalDoneReplayBuffer` (stored `done` = goal reached, Annex A.4 point 1), `EpisodeLoggerCallback` (same log files, `model_best.zip`, checkpoints), `resolve_n_envs`, `predict`.
 
@@ -838,8 +840,25 @@ Test mode (`predict`, `deterministic=True`) uses the policy's mode, the tanh of 
 
 ### D.5 Status
 
-- Done: both agents train and load with CrossQ; the four Python files compile.
-- Not run yet: no CrossQ training or test has been made (sbx is not installed on the PC where the change was written).
+- Done: both agents train and load with CrossQ.
+- Run: Agent<sub>o</sub>, full 100-step episodes (before `early_stop`), on kenobi on 17 Dec: 1920 episodes in 8 min 13 s (DDPG: 4–5 min). The last episodes are near −3 (mean error about 0.03 rad per step, with sampled actions), but some still fall to about −108 (the agent misses for the whole episode), up to episode 1916. Not tested yet.
+- Not run yet: Agent<sub>p</sub>, any early-stop training, any CrossQ test.
+
+### D.6 Early stop (`ddpg.early_stop`)
+
+Before commit `a287fdc`, the adapter ended a training episode at the first success; since then episodes run the full `n_steps`, as in the paper (Annex A.4, point 1). The `sbx-work` early-stop models (benchmark in `UR5E_CHANGES_LOG.md`) were trained before that commit. On `cross-q`, both behaviours are kept behind one config key:
+
+| `ddpg.early_stop` | Training episode ends at | `terminated` | Stored `done` |
+|---|---|---|---|
+| `false` or missing | `n_steps` (or an explosion) | never | goal reached at this step |
+| `true` | first success, `n_steps` or an explosion | `True` at the first success | goal reached at this step |
+
+- The code: `BulletEnvAdapter(..., early_stop=...)` sets `terminated = early_stop and done`. `main_json.py` and `main_rotation_gripper.py` pass `config_data["ddpg"].get("early_stop", False)`.
+- The stored `done` is the same in both cases, since `GoalDoneReplayBuffer` stores `info['goal_reached']`. With early stop, the step that reaches the goal is the last of its episode.
+- `EpisodeLoggerCallback` still stops after `n_episodes` rounds, so with early stop the same number of episodes holds far fewer steps, transitions and gradient updates. This is what made the first `reward_max` run take 1 h 08 min instead of about 26 h.
+- **Agent<sub>o</sub>:** the DDPG Agent<sub>o</sub> already succeeded at step 1 in the tests, so most early-stop episodes will last 1 or a few steps: a few thousand transitions instead of 192,000.
+- **`reward_max`:** the earlier early-stop DDPG run used `batch_size` 128 and `gradient_steps` 32. This config now has 4096 and 1 (A.4, point 2), so the two early-stop runs differ in the update rhythm as well as in the algorithm.
+- Test mode is not affected: it calls `step_bullet` directly.
 
 ---
 
