@@ -212,10 +212,11 @@ cd DDPG_GPU_MPI
 python main_json.py --mode train --config_file './trains_tests/simulation/train/Agent_p/reward_max/config.json'
 ```
 
-<br>Agent<sub>p</sub> runs 32 PyBullet simulations in parallel, like the 32 MPI ranks: `reward_max/config.json` sets `"ddpg": {"n_envs": 32, "gradient_steps": 32, "max_memory_size": 1000000}`, so its 100 `n_episodes` give 100 × 32 = 3200 episodes. It needs about 35 GB of RAM and 32 free cores.
-<br>`--n_envs N` on the command line replaces `mpirun -n N`: it overrides the config's `n_envs` and sets `gradient_steps` to N (`n_episodes` is then per env, as it was per rank). `reward_mean` and `reward_dtw` (the paper's reward comparison) and the `AC3` and `AC6` baselines have the same training settings as `reward_max`. For example, on a machine with fewer cores (the script prints a warning if the buffer cannot hold all the transitions):
+<br>Agent<sub>p</sub> runs 32 PyBullet simulations in parallel, like the 32 MPI ranks: `reward_max/config.json` sets `"ddpg": {"n_envs": 32, "batch_size": 4096, "gradient_steps": 1, "max_memory_size": 1000000}`, so its 100 `n_episodes` give 100 × 32 = 3200 episodes, with one update per step on 4096 samples, as the 32 MPI ranks did together. It needs about 35 GB of RAM and 32 free cores, and about 26 h on kenobi.
+<br>Besides `env_panda/model.zip` (the last save), training keeps `env_panda/model_best.zip` (the round with the best mean reward) and, every 5 rounds (`"checkpoint_interval": 5`), `env_panda/checkpoints/model_round_XXX.zip`. To test one of them, copy it as `model.zip` into the test folder.
+<br>`--n_envs N` on the command line replaces `mpirun -n N`: it overrides the config's `n_envs` and sets `gradient_steps` to N (`n_episodes` is then per env, as it was per rank). <b>Do not use it with `reward_max`</b>: it would add 32 updates per step on top of its `batch_size` of 4096. `reward_mean` and `reward_dtw` (the paper's reward comparison) and the `AC3` and `AC6` baselines still use `"batch_size": 128, "gradient_steps": 32`, the setting that collapsed for `reward_max` (see 'MultiAC6_GUIDE.md', Annex A.4, point 2); the `--n_envs` example below is for them. For example, on a machine with fewer cores (the script prints a warning if the buffer cannot hold all the transitions):
 ```
-python main_json.py --mode train --n_envs 16 --config_file './trains_tests/simulation/train/Agent_p/reward_max/config.json'
+python main_json.py --mode train --n_envs 16 --config_file './trains_tests/simulation/train/Agent_p/reward_mean/config.json'
 ```
 <br>`--gui true` forces 1 env (and `gradient_steps` = 1).
 
