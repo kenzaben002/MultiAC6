@@ -477,6 +477,90 @@ One run per point, timed in real seconds; the search tests only the top corners 
 
 ---
 
+## Benchmark: old code vs new code (first training)
+
+### What is compared
+
+| | Old code | New code |
+|---|---|---|
+| Robot | Franka Panda | UR5e + Hand-E (after the fix of problem 9) |
+| Learning | PyTorch DDPG over 32 MPI ranks | sbx DDPG, 32 parallel envs |
+| Models | Weights shipped with the paper | Agent<sub>o</sub> trained on 15 Dec (model of 17:51); Agent<sub>p</sub> `reward_max` trained on 15 Dec in 1 h 08 min, code at commit `c7decef` (before `a287fdc`) |
+| Results | `log_main_json.txt` shipped in `trains_tests/simulation/test/` | Same files, on kenobi (`~/kenza/update/MultiAC6`) |
+
+Both sides parsed the same way: an episode succeeds when it ends with `done` before 30 steps; the error is the last `distance_error` of each episode.
+
+### MultiAC6 (Agent<sub>o</sub> + Agent<sub>p</sub>), small space, 1000 episodes
+
+| Test | Code | Success | Mean final error | Std | Max | Steps to success | Test time |
+|---|---|---|---|---|---|---|---|
+| 5 cm | old | 1000/1000 (100 %) | 3.02 cm | 1.07 | 5.00 | 3.39 | 14 h 32 |
+| | new | 1000/1000 (100 %) | 3.02 cm | 1.09 | 4.99 | 3.21 | 3 h 16 |
+| 3 cm | old | 991/1000 (99.1 %) | 2.01 cm | 0.62 | 4.50 | 4.36 | 15 h 36 |
+| | new | **964/1000 (96.4 %)** | 2.00 cm | 0.71 | 4.09 | 4.11 | 3 h 40 |
+
+- 5 cm: the same results; the new code succeeds a little sooner.
+- 3 cm: the new code fails 36 episodes against 9. Same mean error but a wider spread: more episodes end just above 3 cm. This is the only real gap.
+- Test time: 4.5× shorter. The old logs do not say how many tests ran at the same time, so this is only a rough figure.
+
+### Agent<sub>o</sub> alone, small space, 1000 episodes
+
+| Threshold | Old success | New success | Old mean error | New mean error |
+|---|---|---|---|---|
+| 0.0175 rad (1°) | 56.8 % | 100 % | 0.0188 | 0.0041 |
+| 0.0349 rad (2°) | 89.6 % | 100 % | 0.0188 | 0.0041 |
+| 0.0524 rad (3°) | 99.0 % | 100 % | 0.0188 | 0.0041 |
+
+1-step tests. The 3-step tests give the same results, since every episode already succeeds at step 1. The test script ends with `EOFError` on `input("hit return to exit !")` (no input over SSH), after writing its results.
+
+### MultiAC6 on the three spaces, compared with the paper and the old code
+
+New code, same early-stop models as above (Agent<sub>o</sub> of 17:51, Agent<sub>p</sub> at commit `c7decef`), trained on small only. Tested on 16 Dec in `test/MultiAC6_early_stop/`, a copy of `test/MultiAC6/` where every `db.txt` is the new database of its size (generated after the fix of problem 9). 1000 episodes of at most 30 steps, the 6 tests run at the same time (about 1 h 45 each for medium and large). The small results are the same as in the table above (964 and 1000), so the test is reproducible.
+
+References, from the paper (arXiv 2312.04308v2, Section VI) and the repo. The paper's test seen, unseen and large unseen datasets are the small (15×40×25 cm³, also the training space), medium (20×50×25 cm³) and large (20×65×30 cm³) workspaces, so they are the small, medium and large test folders.
+- **Paper, 100 episodes**: Table III, MultiAC6 (Agent<sub>o</sub> + Agent<sub>p</sub>, maximum error reward). This is the paper's final result: Agent<sub>p</sub> "was trained with 32 parallel agents for 100 episodes of 300 steps".
+- **Paper, 80 episodes**: Table II, left column. It is MultiAC6\*: Agent<sub>p</sub> alone, started from the hand-crafted tip orientation instead of Agent<sub>o</sub>. Its 100-episode column gives almost the same numbers as Table III. `Additional_results/Table_I.png` and `Table_II.png` in the repo show only this 80-episode column.
+- **Old code**: the `log_main_json.txt` shipped in `test/MultiAC6/*` (committed 2023-07-26), the same source as the small table above. They give **exactly** the paper's Table III, so the shipped weights are the paper's 100-episode models.
+
+Success rate (SR):
+
+| Space | δ<sub>p</sub> | Paper, 80 ep. (MultiAC6\*) | Paper, 100 ep. (Table III) | Old code, shipped logs | New code (UR5e, early stop) |
+|---|---|---|---|---|---|
+| small (seen) | 5 cm | 1.00 | 1.00 | 1.000 (1000) | **1.000** (1000) |
+| small (seen) | 3 cm | 0.98 | 0.99 | 0.991 (991) | **0.964** (964) |
+| medium (unseen) | 5 cm | 0.99 | 1.00 | 0.999 (999) | **0.985** (985) |
+| medium (unseen) | 3 cm | 0.89 | 0.97 | 0.972 (972) | **0.891** (891) |
+| large (large unseen) | 5 cm | 0.88 | 0.96 | 0.963 (963) | **0.914** (914) |
+| large (large unseen) | 3 cm | 0.59 | 0.89 | 0.893 (893) | **0.644** (644) |
+
+Mean final error (AE, cm):
+
+| Space | δ<sub>p</sub> | Paper, 80 ep. | Paper, 100 ep. (Table III) | Old code | New code |
+|---|---|---|---|---|---|
+| small | 5 cm | 3.38 ± 0.96 | 3.02 ± 1.07 | 3.02 | 3.02 ± 1.09 |
+| small | 3 cm | 2.34 ± 0.57 | 2.01 ± 0.62 | 2.01 | 2.00 ± 0.71 |
+| medium | 5 cm | 3.61 ± 0.90 | 3.23 ± 1.02 | 3.23 | to fill in |
+| medium | 3 cm | 2.55 ± 0.78 | 2.09 ± 0.71 | 2.09 | to fill in |
+| large | 5 cm | 4.62 ± 3.79 | 3.99 ± 3.86 | 3.99 | to fill in |
+| large | 3 cm | 3.91 ± 3.98 | 2.95 ± 3.98 | 2.95 | to fill in |
+
+- **The reference is the paper's 100-episode result** (Table III = the old code's shipped logs). Against it, the new code is lower everywhere except small at 5 cm, and the gap grows with the space and the strictness: −8 pts on medium at 3 cm, −5 pts on large at 5 cm, **−25 pts on large at 3 cm**.
+- **The new code is at the level of the paper's 80-episode result**: within 2 points on small and medium, a little higher on large.
+- **The old code kept improving from 80 to 100 episodes** (large at 3 cm: 0.59 → 0.89). Nothing in the paper suggests that its training degraded after 80 episodes.
+- Large at 3 cm is the hardest case everywhere; it is where a better Agent<sub>p</sub> has the most room.
+- These are early-stop models. The test also stops at success, so it measures what early stop trains: reaching the threshold once.
+- The paper gives no training reward curve, and `main` ships no training logs (`mean_rewards.txt` and so on), so the old code's training rewards cannot be compared with the new ones.
+- **To fill in:** the new AE for medium and large (`grep '^mean distance error'` and `std error episode` in each `log_main_json.txt`, × 100 for cm).
+
+### Limits
+
+- **Two changes at once**: the robot and the learning code changed together, so a gap cannot be put down to one of them.
+- **Different test databases**: they were regenerated for the UR5e (with the −0.35 tilts of problem 5), so the goals are not the same. The Agent<sub>o</sub> gain may come partly from smaller tilts.
+- **Not covered**: Agent<sub>o</sub> alone on medium and large (the logs on kenobi were made with the old databases; the new ones were copied into `test/Agent_o/medium_*` and `large_*` on 16 Dec, to run again); `reward_mean`, `reward_dtw`, AC3 and AC6 (not trained yet).
+- **Already outdated**: Agent<sub>o</sub> was retrained at 23:47. Agent<sub>p</sub> was retrained with commit `a287fdc` (episodes run to `n_steps`, ≈15.6 min per round against ≈40 s, 100 rounds), but its training collapsed at round 83: mean reward stable near −17 from round 5 to 82, then −54.5 at round 83 and −114 to −130 after, with no explosion and the gripper pushed out of the box (4913 `OUT OF BOX` in env 0, against 20 in the early-stop run). Each save overwrote `env_panda/model.zip`, so only the collapsed model is left; it is not tested. The old code reached 100 episodes without such a collapse; the main difference is the number of updates (`gradient_steps = 32`: 32 weight and target updates per step, against 1; guide A.4 point 2).
+
+---
+
 ## Open points
 
 | Point | Why it matters | Suggested fix |
