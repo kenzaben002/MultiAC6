@@ -265,25 +265,32 @@ def warn_if_buffer_too_small(ddpg_config, n_episodes, n_steps, n_envs):
 
 
 def crossq_kwargs(ddpg_config):
-	# Same hyperparameters as the old hand-written DDPG (ddpg.py) wherever CrossQ has them.
+	# Same hyperparameters as ManeuverNet (Deflesselle et al., arXiv 2602.14726, Table II and its
+	# config hourglass_1_2.toml), which are also sbx CrossQ's defaults.
+	# ManeuverNet trains 1 env with 1 update per transition. With n_envs parallel envs,
+	# gradient_steps = n_envs keeps that ratio (set by resolve_n_envs / the configs).
 	# CrossQ has no target network (so no tau) and explores with its own stochastic
 	# policy and entropy bonus (ent_coef="auto"), so no OU noise is added.
 	# CrossQ's own internals are kept: BatchRenorm in actor and critic, 2 critics,
 	# Adam with beta1 = 0.5.
-	batch_size = ddpg_config["batch_size"]
 	return dict(
-		learning_rate=1e-4,                 # actor
-		qf_learning_rate=1e-3,              # critic
+		learning_rate=1e-3,                 # actor and critic (ManeuverNet: alpha_A = alpha_C = 1e-3)
 		buffer_size=ddpg_config["max_memory_size"],
 		replay_buffer_class=GoalDoneReplayBuffer,   # done = goal reached, as in the old memory.push
 		replay_buffer_kwargs=dict(handle_timeout_termination=False),
-		learning_starts=batch_size,         # old code : update only if len(memory) > batch_size
-		batch_size=batch_size,
+		learning_starts=100,                # sbx CrossQ default, not set in ManeuverNet's config
+		batch_size=ddpg_config["batch_size"],   # 256 in every training config, as in ManeuverNet
 		gamma=0.99,
 		train_freq=1,
 		gradient_steps=ddpg_config.get("gradient_steps", 1),
-		policy_delay=1,                     # actor updated at every critic update, as in the old DDPG (CrossQ default: 3)
-		policy_kwargs=dict(net_arch=[256, 256]),   # actor and critics (CrossQ default: critics [1024, 1024])
+		policy_delay=3,                     # actor updated once every 3 critic updates
+		ent_coef="auto",
+		target_entropy="auto",
+		policy_kwargs=dict(
+			net_arch=dict(pi=[256, 256], qf=[1024, 1024]),   # actor [256, 256], critics [1024, 1024]
+			batch_norm_momentum=0.99,
+			renorm_warmup_steps=100_000,
+		),
 	)
 
 
