@@ -842,7 +842,9 @@ Test mode (`predict`, `deterministic=True`) uses the policy's mode, the tanh of 
 
 - Done: both agents train and load with CrossQ.
 - Run: Agent<sub>o</sub>, full 100-step episodes (before `early_stop`), on kenobi on 17 Dec: 1920 episodes in 8 min 13 s (DDPG: 4–5 min). The last episodes are near −3 (mean error about 0.03 rad per step, with sampled actions), but some still fall to about −108 (the agent misses for the whole episode), up to episode 1916. Not tested yet.
-- Not run yet: Agent<sub>p</sub>, any early-stop training, any CrossQ test.
+- Run with early stop, on the UR5e databases (17 Dec): Agent<sub>o</sub> in 3 min 46 s, Agent<sub>p</sub> `reward_max` in 2 h 15 min with `batch_size` 128 and `gradient_steps` 32 (mean reward −48 at round 0, −0.29 at round 99, no collapse).
+- **First result: CrossQ is below DDPG.** MultiAC6 tests (1000 episodes, same databases and test configs as the DDPG early-stop tests): equal on small at 5 cm (1000), close on small at 3 cm (952 against 964), then lower as the space grows, down to 459 against 644 on large at 3 cm; mean final error 0.25–0.6 cm higher. Full tables and limits: `UR5E_CHANGES_LOG.md`, "Benchmark: sbx DDPG vs sbx CrossQ".
+- Not run yet: the CrossQ Agent<sub>o</sub> (UR5e) tested alone, to tell whether the gap comes from Agent<sub>o</sub> or Agent<sub>p</sub>; CrossQ with its own default hyperparameters; full-episode CrossQ Agent<sub>p</sub>.
 
 ### D.6 Early stop (`ddpg.early_stop`)
 
