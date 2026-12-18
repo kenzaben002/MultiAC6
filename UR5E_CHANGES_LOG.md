@@ -561,6 +561,74 @@ Mean final error (AE, cm):
 
 ---
 
+## Benchmark: sbx DDPG vs sbx CrossQ (early stop, branch `cross-q`)
+
+### What is compared
+
+| | DDPG (`sbx-work`) | CrossQ (`cross-q`) |
+|---|---|---|
+| Algorithm | sbx DDPG, OU noise | sbx CrossQ (guide, Annex D) |
+| Hyperparameters | the paper's DDPG: actor lr 1e-4, critic lr 1e-3, [256, 256], γ 0.99, τ 0.01 | the same where CrossQ has them; no τ, no OU noise; `policy_delay` 1 |
+| Episodes | early stop (before `a287fdc`) | early stop (`"early_stop": true`, commit `78f1a16`) |
+| Agent<sub>o</sub> | trained 15 Dec (model of 17:51), 1920 episodes | trained 17 Dec 12:19–12:23 (3 min 46 s), 1920 episodes |
+| Agent<sub>p</sub> `reward_max` | trained 15 Dec, commit `c7decef`, 1 h 08 min, alone on kenobi | trained 17 Dec 14:05–16:20, **2 h 15 min**, with a DDPG training running at the same time |
+| Agent<sub>p</sub> updates | 32 envs, `batch_size` 128, `gradient_steps` 32 | the same |
+| Databases | UR5e (train `5aa863b4`; test small `5aa863b4`, medium `d1086719`, large `ba64ef09`) | **identical files** |
+| Test | `test/MultiAC6_early_stop/`, 1000 episodes, ≤ 30 steps | `test/MultiAC6/` in the cross-q worktree, **identical configs** (same seed) |
+
+Both systems are compared as a whole: each test uses its own Agent<sub>o</sub> and its own Agent<sub>p</sub>.
+
+### CrossQ Agent<sub>p</sub> training
+
+Mean reward per round of 32 episodes (with early stop, an episode ends at the first success):
+
+| Round | 0 | 2 | 4 | 6 | 10 | 20 | 40 | 60 | 80 | 99 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Reward | −48.2 | −25.1 | −5.9 | −2.0 | −1.09 | −0.66 | −0.50 | −0.48 | −0.36 | −0.29 |
+
+- Steady improvement, no collapse; round 99 is the best round, so `model_best.zip` is the last model.
+- A first CrossQ run with `batch_size` 4096 and `gradient_steps` 1 (the `reward_max` config of `sbx-work`) ran at about 24 min per round, its episodes still lasting close to 300 steps after 3 rounds. It was stopped and restarted with 128 and 32.
+- Time per step at the start of the run, measured on rank 0: 5.3 s per vec-env step (tube settling 0.80 s), against 3.1 s (settling 0.12 s) for the DDPG full-episode training running at the same time. CrossQ's sampled actions are larger at the start of training, so the tube takes longer to settle, and early stop reloads the world more often. The CPU was not saturated (load about 63–68 on 64 physical cores).
+
+### MultiAC6 (Agent<sub>o</sub> + Agent<sub>p</sub>), 1000 episodes
+
+Success (out of 1000):
+
+| Space | δ<sub>p</sub> | DDPG | CrossQ | Difference |
+|---|---|---|---|---|
+| small | 5 cm | 1000 | 1000 | 0 |
+| small | 3 cm | 964 | 952 | −12 |
+| medium | 5 cm | 985 | 977 | −8 |
+| medium | 3 cm | 891 | 807 | −84 |
+| large | 5 cm | 914 | 840 | −74 |
+| large | 3 cm | 644 | 459 | −185 |
+
+Final error (cm), mean ± std (max):
+
+| Space | δ<sub>p</sub> | DDPG | CrossQ |
+|---|---|---|---|
+| small | 5 cm | 3.03 ± 1.09 (4.99) | 3.37 ± 0.96 (5.00) |
+| small | 3 cm | 2.00 ± 0.71 (4.09) | 2.25 ± 0.76 (13.63) |
+| medium | 5 cm | 3.32 ± 1.12 (9.60) | 3.78 ± 1.03 (13.47) |
+| medium | 3 cm | 2.40 ± 1.01 (9.60) | 2.78 ± 1.14 (13.52) |
+| large | 5 cm | 4.03 ± 2.08 (29.36) | 4.58 ± 1.82 (35.31) |
+| large | 3 cm | 3.36 ± 2.21 (29.37) | 3.96 ± 2.34 (35.24) |
+
+Test time, the 6 tests at the same time: 3 h 26 (small 5 cm) to 5 h 59 (large 3 cm) for CrossQ, 3 h 34 to 5 h 36 for DDPG.
+
+- **CrossQ is below DDPG on every test except small at 5 cm.** On the training space the gap is small (−12 at 3 cm); it grows with the space and the strictness, up to −185 on large at 3 cm. CrossQ generalises less well outside the training space.
+- The mean final error is 0.25 to 0.6 cm higher everywhere.
+- These are the DDPG early-stop numbers of the benchmark above (small: 1000 and 964; large at 3 cm: 644), so the comparison with the paper given there also holds: CrossQ is further from the paper's 100-episode result.
+
+### Limits
+
+- **Both agents differ**, and only the whole system is tested. The CrossQ Agent<sub>o</sub> trained on the UR5e database has not been tested alone yet (18 Agent<sub>o</sub> tests, about 1 min). A first CrossQ Agent<sub>o</sub>, trained and tested on the old Panda databases by mistake, was well below the paper's DDPG (small at 1°: 228 against 568 successes; mean error 0.0279 against 0.0188 rad); that model is no longer used.
+- **CrossQ ran with the paper's DDPG hyperparameters**, not its own defaults (actor lr 1e-3, critics [1024, 1024], `policy_delay` 3). It may do better with them.
+- **One run each**, one seed: the gap on small (−12) is within what a second seed could change; the gaps on medium and large are larger.
+- **Training conditions differ**: CrossQ shared kenobi with another training, DDPG did not. This affects the time, not the results.
+
+---
+
 ## Open points
 
 | Point | Why it matters | Suggested fix |
