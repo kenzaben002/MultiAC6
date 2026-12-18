@@ -364,7 +364,7 @@ Targets: θ′ ← τθ + (1 − τ)θ′ after every update.
 
 ### 6.3 Hyperparameters (identical in the old and the sbx code)
 
-On `cross-q`, CrossQ keeps every value of this table except τ and the OU noise, which it does not have; it adds its own (Annex D.3).
+This table is DDPG's. On `cross-q`, CrossQ uses ManeuverNet's hyperparameters instead (Annex D.3).
 
 | Parameter | Value | Where set | Why this value |
 |---|---|---|---|
@@ -542,7 +542,7 @@ These come from the switch itself. Check them before comparing new results with 
 
      With τ = 0.01, 32 target updates per step move the targets by 1 − 0.99³² ≈ 27 % of the way per step, against 1 % in the old code.
    - **This choice failed on a long run.** With episodes running to 300 steps (commit `a287fdc`), the first full `reward_max` training stayed near −17 mean reward from round 5 to 82, then collapsed at round 83 (−54.5, then −114 to −130 until round 99), with no explosion and the gripper pushed out of its box almost every step. The old code reached 100 episodes and kept improving (paper, Table II: large unseen at 3 cm goes from 0.59 at 80 episodes to 0.89 at 100). Details: `UR5E_CHANGES_LOG.md`, benchmark section.
-   - **Current choice for `reward_max`: `gradient_steps = 1`, `batch_size = 4096`.** One update and one target update per vec-env step, on 32 × 128 = 4096 samples: the old update rhythm. The only difference left is a mean instead of a sum over the 4096 samples, which Adam mostly cancels. Learning also starts after 4096 transitions, i.e. 128 steps of the 32 envs, as each old rank started after 128. Not yet validated by a full run.
+   - **Current choice for `reward_max`: `gradient_steps = 1`, `batch_size = 4096`.** One update and one target update per vec-env step, on 32 × 128 = 4096 samples: the old update rhythm. The only difference left is a mean instead of a sum over the 4096 samples, which Adam mostly cancels. Learning also starts after 4096 transitions, i.e. 128 steps of the 32 envs, as each old rank started after 128. Not yet validated by a full run. (DDPG, `sbx-work`. On `cross-q`, every 32-env config uses `batch_size` 256 and `gradient_steps` 32, Annex D.3.)
 3. **One shared replay buffer** instead of 32 private buffers of 50k each. sbx keeps one buffer per model, and all envs write into it. The old ranks never filled their 50k (Agent<sub>p</sub>: 30,000 transitions per rank; Agent<sub>o</sub>: 6,000), so nothing was ever dropped. To keep that, the shared buffer must hold all the training's transitions: `max_memory_size` is **200,000** for Agent<sub>o</sub> (192,000 transitions) and **1,000,000** for Agent<sub>p</sub> (960,000). A 50k shared buffer would keep only the last ~5 rounds of Agent<sub>p</sub>. The scripts warn when the buffer is too small (point 7).
 4. **Truncation is handled as before.** At the step limit, the stored `done` is the goal flag (point 1): `False` if the goal is not reached, so the target bootstraps from the last observation, as in the old code, which never set `done` at the step limit.
 5. **One critic output** instead of 3 identical ones. This should not matter for learning.
@@ -805,21 +805,25 @@ Its paper reports SAC-level or better results with fewer gradient steps per tran
 | `sbx_utils.py` | `from sbx import CrossQ` instead of `DDPG`. `make_ddpg`, `load_ddpg`, `ddpg_kwargs` become `make_crossq`, `load_crossq`, `crossq_kwargs`. `make_action_noise` (OU noise) is removed. |
 | `main_json.py`, `main_rotation_gripper.py` | Call `make_crossq` / `load_crossq`; the parameter printout says "CrossQ (sbx) PARAMETERS". Nothing else. |
 | `gym_panda_frite/envs/panda_frite_env_complete.py` | The frozen Agent<sub>o</sub> is loaded with `CrossQ.load(env_rotation_gripper/model.zip)`. |
-| Config files | The section keeps its name `"ddpg"`; `batch_size`, `max_memory_size`, `gradient_steps`, `n_envs`, `checkpoint_interval`, `log_interval` and `load` mean the same. One new key, `early_stop` (D.6). |
+| Config files | The section keeps its name `"ddpg"`; `batch_size`, `max_memory_size`, `gradient_steps`, `n_envs`, `checkpoint_interval`, `log_interval` and `load` mean the same. One new key, `early_stop` (D.6). `batch_size` is 256 in every training config and `gradient_steps` 32 in every 32-env config (D.3). |
 
 Unchanged on purpose: `BulletEnvAdapter`, `GoalDoneReplayBuffer` (stored `done` = goal reached, Annex A.4 point 1), `EpisodeLoggerCallback` (same log files, `model_best.zip`, checkpoints), `resolve_n_envs`, `predict`.
 
 ### D.3 Hyperparameters
 
+Values from ManeuverNet (Deflesselle et al., arXiv 2602.14726, Table II, and its `hourglass_1_2.toml`), commit `61d1ae9`. Before that commit, CrossQ kept the DDPG values (D.5).
+
 | Parameter | DDPG (`sbx-work`) | CrossQ (`cross-q`) | Note |
 |---|---|---|---|
-| Actor learning rate | 1e-4 | 1e-4 | Kept. CrossQ default: 1e-3. |
-| Critic learning rate | 1e-3 | 1e-3 | Kept (`qf_learning_rate`). |
-| Hidden layers | [256, 256], actor and critic | [256, 256], actor and critics | Kept. CrossQ default for the critics: [1024, 1024] (paper: [2048, 2048]). |
+| Learning rate | actor 1e-4, critic 1e-3 | 1e-3 for both | ManeuverNet, CrossQ default. |
+| Hidden layers | [256, 256], actor and critic | actor [256, 256], critics [1024, 1024] | ManeuverNet, CrossQ default (CrossQ paper: [2048, 2048]). |
 | γ | 0.99 | 0.99 | Kept. |
-| Batch, buffer, gradient steps | from `config.json` | from `config.json` | Kept, with the same `--n_envs` rule (Annex A.4). |
-| Learning starts | `batch_size` | `batch_size` | Kept. CrossQ default: 100. |
-| Actor update | every critic update | every critic update (`policy_delay=1`) | Kept. CrossQ default: every 3. |
+| Batch | 128, or 4096 for `reward_max` | 256 | ManeuverNet. |
+| Gradient steps | 32, or 1 for `reward_max` | 32 with 32 envs, 1 for Agent<sub>o</sub> | 1 update per transition, as ManeuverNet does with 1 env. Same `--n_envs` rule (Annex A.4). |
+| Buffer | from `config.json` | from `config.json` | Kept. |
+| Learning starts | `batch_size` | 100 | CrossQ default. |
+| Actor update | every critic update | every 3 critic updates (`policy_delay=3`) | ManeuverNet, CrossQ default. |
+| Entropy | — | `ent_coef` and `target_entropy` `auto` | ManeuverNet. |
 | Stored `done` | goal reached | goal reached | Kept (`GoalDoneReplayBuffer`). |
 | τ | 0.01 | none | CrossQ has no target network. |
 | Exploration | OU noise, σ = 0.3, θ = 0.15 | sampled from the policy, `ent_coef="auto"` | CrossQ explores by itself. |
@@ -829,7 +833,9 @@ Unchanged on purpose: `BulletEnvAdapter`, `GoalDoneReplayBuffer` (stored `done` 
 
 Test mode (`predict`, `deterministic=True`) uses the policy's mode, the tanh of the Gaussian's mean, with no sampling: the same role as DDPG's actor output without noise.
 
-**BatchRenorm warm-up versus the training length:** Agent<sub>p</sub> `reward_max` does 100 rounds × 300 steps = 30,000 vec-env steps, so 30,000 gradient steps with `gradient_steps` = 1. That is less than the 100,000 warm-up steps, so its BatchRenorm acts as plain BatchNorm for the whole training. Agent<sub>o</sub> (1920 × 100 = 192,000 steps) goes past it. This is CrossQ's default and is not changed; `policy_kwargs=dict(renorm_warmup_steps=...)` would change it.
+**BatchRenorm warm-up versus the training length:** Agent<sub>p</sub> `reward_max` does 100 rounds × 300 steps = 30,000 vec-env steps, so 960,000 gradient steps with `gradient_steps` = 32. It passes the 100,000 warm-up steps after about 3,100 vec-env steps (about 10 rounds), and BatchRenorm then renormalises for the rest of the training. With `early_stop`, episodes are shorter, so it gets there later. Agent<sub>o</sub> (1920 × 100 = 192,000 steps) also goes past it. The warm-up is CrossQ's default, set in `policy_kwargs`.
+
+**Why 32 updates per step should not collapse here as with DDPG (A.4, point 2):** DDPG collapsed because its target networks moved 32 times per step (≈ 27 % of the way per step with τ = 0.01). CrossQ has no target network. Watch the first rounds all the same.
 
 ### D.4 Before comparing with DDPG
 
@@ -840,11 +846,13 @@ Test mode (`predict`, `deterministic=True`) uses the policy's mode, the tanh of 
 
 ### D.5 Status
 
+The runs and results below used the DDPG-matched hyperparameters, before commit `61d1ae9`.
+
 - Done: both agents train and load with CrossQ.
 - Run: Agent<sub>o</sub>, full 100-step episodes (before `early_stop`), on kenobi on 17 Dec: 1920 episodes in 8 min 13 s (DDPG: 4–5 min). The last episodes are near −3 (mean error about 0.03 rad per step, with sampled actions), but some still fall to about −108 (the agent misses for the whole episode), up to episode 1916. Not tested yet.
 - Run with early stop, on the UR5e databases (17 Dec): Agent<sub>o</sub> in 3 min 46 s, Agent<sub>p</sub> `reward_max` in 2 h 15 min with `batch_size` 128 and `gradient_steps` 32 (mean reward −48 at round 0, −0.29 at round 99, no collapse).
 - **First result: CrossQ is below DDPG.** MultiAC6 tests (1000 episodes, same databases and test configs as the DDPG early-stop tests): equal on small at 5 cm (1000), close on small at 3 cm (952 against 964), then lower as the space grows, down to 459 against 644 on large at 3 cm; mean final error 0.25–0.6 cm higher. Full tables and limits: `UR5E_CHANGES_LOG.md`, "Benchmark: sbx DDPG vs sbx CrossQ".
-- Not run yet: the CrossQ Agent<sub>o</sub> (UR5e) tested alone, to tell whether the gap comes from Agent<sub>o</sub> or Agent<sub>p</sub>; CrossQ with its own default hyperparameters; full-episode CrossQ Agent<sub>p</sub>.
+- Not run yet: the CrossQ Agent<sub>o</sub> (UR5e) tested alone, to tell whether the gap comes from Agent<sub>o</sub> or Agent<sub>p</sub>; **CrossQ with ManeuverNet's hyperparameters (the current settings)**; full-episode CrossQ Agent<sub>p</sub>.
 
 ### D.6 Early stop (`ddpg.early_stop`)
 
@@ -859,7 +867,7 @@ Before commit `a287fdc`, the adapter ended a training episode at the first succe
 - The stored `done` is the same in both cases, since `GoalDoneReplayBuffer` stores `info['goal_reached']`. With early stop, the step that reaches the goal is the last of its episode.
 - `EpisodeLoggerCallback` still stops after `n_episodes` rounds, so with early stop the same number of episodes holds far fewer steps, transitions and gradient updates. This is what made the first `reward_max` run take 1 h 08 min instead of about 26 h.
 - **Agent<sub>o</sub>:** the DDPG Agent<sub>o</sub> already succeeded at step 1 in the tests, so most early-stop episodes will last 1 or a few steps: a few thousand transitions instead of 192,000.
-- **`reward_max`:** the earlier early-stop DDPG run used `batch_size` 128 and `gradient_steps` 32. This config now has 4096 and 1 (A.4, point 2), so the two early-stop runs differ in the update rhythm as well as in the algorithm.
+- **`reward_max`:** the earlier early-stop DDPG run used `batch_size` 128 and `gradient_steps` 32. This config now has 256 and 32 (D.3): the same update rhythm, twice the batch.
 - Test mode is not affected: it calls `step_bullet` directly.
 
 ---
