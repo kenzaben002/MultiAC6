@@ -84,7 +84,7 @@
 	"ddpg": {
 		 "log_interval": 2,
 		 "early_stop": true,
-		 "batch_size": 128,
+		 "batch_size": 256,
 		 "max_memory_size": 200000,
 		 "load": false,
 		 "cuda": false

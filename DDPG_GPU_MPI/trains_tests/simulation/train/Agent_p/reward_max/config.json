@@ -85,10 +85,10 @@
 		 "log_interval": 2,
 		 "early_stop": true,
 		 "checkpoint_interval": 5,
-		 "batch_size": 4096,
+		 "batch_size": 256,
 		 "max_memory_size": 1000000,
 		 "n_envs": 32,
-		 "gradient_steps": 1,
+		 "gradient_steps": 32,
 		 "load": false,
 		 "cuda": false
 	},
