@@ -30,7 +30,7 @@ from datetime import datetime
 import wandb
 
 from stable_baselines3.common.vec_env import DummyVecEnv
-from sbx_utils import BulletEnvAdapter, EpisodeLoggerCallback, make_crossq, load_crossq, save_model, predict, resolve_n_envs, warn_if_buffer_too_small
+from sbx_utils import BulletEnvAdapter, EpisodeLoggerCallback, make_crossq, load_crossq, save_model, predict, resolve_n_envs, warn_if_buffer_too_small, init_wandb
 
 import gym_panda_frite
 from database_frite import Database_Frite
@@ -216,7 +216,7 @@ def main():
 
 		callback = EpisodeLoggerCallback(n_envs=ddpg_n_envs, n_episodes=n_episodes, log_interval=ddpg_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log, checkpoint_interval=ddpg_config.get("checkpoint_interval", 0))
 
-		wandb.init(project="multiac6", name=args.config_file, config=json_decoder.config_data)
+		init_wandb(args.config_file, json_decoder.config_data, ddpg_n_envs)
 
 		# upper bound : the callback stops training after n_episodes (x n_envs) episodes
 		model.learn(total_timesteps=n_episodes * n_steps * ddpg_n_envs, callback=callback, reset_num_timesteps=not ddpg_load)

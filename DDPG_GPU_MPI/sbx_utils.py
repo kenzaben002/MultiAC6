@@ -13,6 +13,8 @@ variables must be set BEFORE importing it (see top of main_*.py).
 """
 
 import os
+import subprocess
+from datetime import datetime
 import numpy as np
 import wandb
 import gymnasium
@@ -255,6 +257,25 @@ def resolve_n_envs(ddpg_config, cli_n_envs, gui=False):
 		ddpg_config["gradient_steps"] = n_envs
 	ddpg_config["n_envs"] = n_envs
 	return n_envs
+
+
+def init_wandb(config_file, config_data, n_envs):
+	"""Start a W&B run with a name that says which training it is, e.g.
+	"Agent_p/reward_max | cross-q | 32 envs, grad 32, batch 256, early stop | 12-18 11:25".
+	Runs of the same config share a group, and the curves are plotted against the round."""
+	ddpg_config = config_data["ddpg"]
+	parts = os.path.normpath(config_file).split(os.sep)
+	agent = "/".join(parts[parts.index("train") + 1:-1]) if "train" in parts else os.path.dirname(config_file)
+	try:
+		branch = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=os.path.dirname(os.path.abspath(__file__)), stderr=subprocess.DEVNULL, text=True).strip()
+	except (OSError, subprocess.CalledProcessError):
+		branch = "no-git"
+	episodes = "early stop" if ddpg_config.get("early_stop", False) else "full episodes"
+	settings = "{} env{}, grad {}, batch {}, {}".format(n_envs, "s" if n_envs > 1 else "", ddpg_config.get("gradient_steps", 1), ddpg_config["batch_size"], episodes)
+	name = "{} | {} | {} | {}".format(agent, branch, settings, datetime.now().strftime("%m-%d %H:%M"))
+	wandb.init(project="multiac6", name=name, group=agent, tags=[branch, agent, episodes], config=config_data)
+	wandb.define_metric("episode")
+	wandb.define_metric("reward/*", step_metric="episode")
 
 
 def warn_if_buffer_too_small(ddpg_config, n_episodes, n_steps, n_envs):
