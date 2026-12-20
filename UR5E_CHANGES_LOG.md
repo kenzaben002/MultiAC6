@@ -559,7 +559,64 @@ Mean final error (AE, cm):
 - **Two changes at once**: the robot and the learning code changed together, so a gap cannot be put down to one of them.
 - **Different test databases**: they were regenerated for the UR5e (with the −0.35 tilts of problem 5), so the goals are not the same. The Agent<sub>o</sub> gain may come partly from smaller tilts.
 - **Not covered**: Agent<sub>o</sub> alone on medium and large (the logs on kenobi were made with the old databases; the new ones were copied into `test/Agent_o/medium_*` and `large_*` on 16 Dec, to run again); `reward_mean`, `reward_dtw`, AC3 and AC6 (not trained yet).
-- **Already outdated**: Agent<sub>o</sub> was retrained at 23:47. Agent<sub>p</sub> was retrained with commit `a287fdc` (episodes run to `n_steps`, ≈15.6 min per round against ≈40 s, 100 rounds), but its training collapsed at round 83: mean reward stable near −17 from round 5 to 82, then −54.5 at round 83 and −114 to −130 after, with no explosion and the gripper pushed out of the box (4913 `OUT OF BOX` in env 0, against 20 in the early-stop run). Each save overwrote `env_panda/model.zip`, so only the collapsed model is left; it is not tested. The old code reached 100 episodes without such a collapse; the main difference is the number of updates (`gradient_steps = 32`: 32 weight and target updates per step, against 1; guide A.4 point 2).
+- **Already outdated**: Agent<sub>o</sub> was retrained at 23:47. Agent<sub>p</sub> was retrained with commit `a287fdc` (episodes run to `n_steps`, ≈15.6 min per round against ≈40 s, 100 rounds), but its training collapsed at round 83: mean reward stable near −17 from round 5 to 82, then −54.5 at round 83 and −114 to −130 after, with no explosion and the gripper pushed out of the box (4913 `OUT OF BOX` in env 0, against 20 in the early-stop run). Each save overwrote `env_panda/model.zip`, so only the collapsed model is left; it is not tested. The old code reached 100 episodes without such a collapse; the main difference is the number of updates (`gradient_steps = 32`: 32 weight and target updates per step, against 1; guide A.4 point 2). The run that replaced it, with 1 update per step (config C), did not collapse: see the next benchmark.
+
+---
+
+## Benchmark: early stop vs full episodes (sbx DDPG, config C)
+
+### What is compared
+
+| | Early stop (benchmark above) | Config C |
+|---|---|---|
+| Branch | `sbx-work`, commit `c7decef` (before `a287fdc`) | `sbx-work`, after `a287fdc` |
+| Training episodes | end at the first success | full 300 steps, as in the paper; stored `done` = goal reached (`GoalDoneReplayBuffer`) |
+| Agent<sub>p</sub> updates | 32 envs, `batch_size` 128, `gradient_steps` 32 | 32 envs, **`batch_size` 4096, `gradient_steps` 1** (one update per vec-env step, the old code's rhythm) |
+| Agent<sub>p</sub> `reward_max` training | 15 Dec, 1 h 08 min | 17–18 Dec, **25 h 12 min**, 100 rounds, on kenobi |
+| Agent<sub>o</sub> | model of 15 Dec, 17:51 | the same |
+| Test | `test/MultiAC6_early_stop/`, 1000 episodes, ≤ 30 steps | `test/MultiAC6/` in the `sbx-work` worktree, the same databases and seed; final `model.zip` (round 99) |
+
+Config C is the run that replaces the collapsed one (Limits above): the same full episodes, but 1 update per step instead of 32.
+
+### Agent<sub>p</sub> training
+
+- **No collapse**: the mean reward reaches a plateau near −17 from about round 52 and stays there to round 99. The collapsed run (`gradient_steps` 32) was also near −17 before it fell to −54.5 at round 83.
+- Best round: 86 (mean reward −15.2), saved as `model_best.zip`. The tests below use the last model (round 99), not the best one.
+- These rewards are not comparable with the early-stop ones (−0.29 at the end in the CrossQ benchmark below): a full episode adds the reward of all 300 steps, an early-stop episode ends at the first success.
+
+### MultiAC6 (Agent<sub>o</sub> + Agent<sub>p</sub>), 1000 episodes
+
+Success (out of 1000):
+
+| Space | δ<sub>p</sub> | Old code (paper, Table III) | Early stop | Config C | C − early stop |
+|---|---|---|---|---|---|
+| small | 5 cm | 1000 | 1000 | 1000 | 0 |
+| small | 3 cm | 991 | 964 | 963 | −1 |
+| medium | 5 cm | 999 | 985 | 980 | −5 |
+| medium | 3 cm | 972 | 891 | 877 | −14 |
+| large | 5 cm | 963 | 914 | 933 | +19 |
+| large | 3 cm | 893 | 644 | **570** | **−74** |
+
+Final error (cm), mean ± std:
+
+| Space | δ<sub>p</sub> | Old code (paper, Table III) | Early stop | Config C |
+|---|---|---|---|---|
+| small | 5 cm | 3.02 ± 1.07 | 3.03 ± 1.09 | 3.26 ± 1.00 |
+| small | 3 cm | 2.01 ± 0.62 | 2.00 ± 0.71 | 2.24 ± 0.68 |
+| medium | 5 cm | 3.23 ± 1.02 | 3.32 ± 1.12 | 3.48 ± 0.99 |
+| medium | 3 cm | 2.09 ± 0.71 | 2.40 ± 1.01 | 2.58 ± 0.92 |
+| large | 5 cm | 3.99 ± 3.86 | 4.03 ± 2.08 | 4.01 ± 1.19 |
+| large | 3 cm | 2.95 ± 3.98 | 3.36 ± 2.21 | 3.35 ± 1.37 |
+
+- **Full episodes did not close the gap with the paper.** Config C is at the early-stop level: within 14 successes on small and medium, +19 on large at 5 cm, but **−74 on large at 3 cm** (570, against 644 with early stop and 893 in the paper).
+- The mean final error is 0.15 to 0.25 cm higher on small and medium, the same on large. The spread on large is smaller (std 1.19 and 1.37, against 2.08 and 2.21): fewer episodes end far from the goal, but more end just above 3 cm.
+- 25 h of training against 1 h 08 min for about the same result. With these settings, early stop is the cheaper choice.
+
+### Limits
+
+- **One run, one seed**, and the last model, not the best round (86). Testing `model_best.zip` is the next check.
+- **Two changes at once** against the early-stop run: full episodes, and 1 update per step on 4096 samples instead of 32 on 128.
+- The robot change and the learning-code change of the first benchmark still apply: the gap with the paper cannot yet be put down to one of them.
 
 ---
 
