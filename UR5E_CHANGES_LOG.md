@@ -4,6 +4,8 @@ This log records every problem met while moving the simulation from the Franka P
 
 All tests were run on kenobi, from `DDPG_GPU_MPI/`, without a screen (over SSH).
 
+File, class and function names below are the current ones: after the trainings, `gym_panda_frite`, `panda_robot.py`, `PandaArm`, `panda_frite_env_*.py` and `create_anchor_panda` were renamed `gym_ur5e_frite`, `ur5e_robot.py`, `UR5eArm`, `ur5e_frite_env_*.py` and `create_anchor_ur5e` (see `MultiAC6_GUIDE.md`, Annex E).
+
 ## Summary
 
 | # | Problem | Cause | Fix | Status |
@@ -14,7 +16,7 @@ All tests were run on kenobi, from `DDPG_GPU_MPI/`, without a screen (over SSH).
 | 4 | About half of the moves refused (`IK PRECISION`, `OUT OF BOX`, `OUT OF DISTANCE`) | PyBullet's IK is not precise for large orientation changes | New IK `IK_DH_UR5e`, same method as the Panda's `IK_DH` | Fixed (commit `53e80a3`) |
 | 5 | Tube never settles (60 s waits) in one tilt family | 2 starting tilts are out of the UR5e's reach | Tilt reduced from −0.5 to −0.35 in the 2 families | Fixed (commit `d8f4d15`), checked on kenobi |
 | 6 | Are the tube's finger anchors (tuned for the Panda) right for the Hand-E? | PyBullet ignores the anchor offset for this tube: each node is glued where it already is | None needed | Checked with pictures and measurements |
-| 7 | The tube is not between the fingers: they sit on top of it | The fingers started **closed**: in this URDF 0 = open and 0.025 = closed, the opposite of what the code assumed | `GRIPPER_OPEN` and `GRIPPER_CLOSE` swapped in `panda_robot.py` | Fixed (commit `adab3ce`), checked on kenobi |
+| 7 | The tube is not between the fingers: they sit on top of it | The fingers started **closed**: in this URDF 0 = open and 0.025 = closed, the opposite of what the code assumed | `GRIPPER_OPEN` and `GRIPPER_CLOSE` swapped in `ur5e_robot.py` | Fixed (commit `adab3ce`), checked on kenobi |
 | 8 | The tilt step ran the IK result without checking it | Pre-existing gap (also in the Panda code); with the UR5e an unreachable tilt swung the arm and tube (problem 5) | Same 1 cm + joint-limit check as normal moves; the tilt is refused and logged as `TILT REFUSED` | Fixed (commit `4c71656`), checked on kenobi |
 | 9 | Agent<sub>p</sub> training about 15× too slow (≈45 s per step) | The top of the tube pressed on the Hand-E's collision shapes and kept turning `wrist_3`, so the tube never settled (60 s waits) in some families; the 32 envs wait for the slowest. Not the reach (first reading, wrong) | Hand-E collision shapes commented out in `ur5e_gripper.urdf`, as on the Panda hand; tilts and boxes unchanged | Fixed (commit `3ebc250`), checked on kenobi with `check_family_reach.py`; training speed to check |
 
@@ -27,7 +29,7 @@ Open points are at the end.
 **Question.** The robot changed. Is regenerating `db.txt` enough, and does the generator need changes?
 
 **Answer.**
-- `database_frite.py` needs **no change**. It only stores world positions (the 4 tracked tube points and the gripper target) and moves the robot through the `PandaArm` interface, which kept the same methods.
+- `database_frite.py` needs **no change**. It only stores world positions (the 4 tracked tube points and the gripper target) and moves the robot through the `UR5eArm` interface, which kept the same methods.
 - Regenerating is still **needed**. The shapes in the database depend on the robot: what it can reach, and how its gripper holds the tube. Targets generated with the Panda can be out of reach for the UR5e, or made with a different grip.
 
 **How:**
@@ -112,17 +114,17 @@ PyBullet's `calculateInverseKinematics` is **not precise for large orientation c
 
 ### Fix
 
-New file `gym_panda_frite/envs/ik_dh_ur5e.py`, class `IK_DH_UR5e`, a copy of `IK_DH` adapted to the UR5e:
+New file `gym_ur5e_frite/envs/ik_dh_ur5e.py`, class `IK_DH_UR5e`, a copy of `IK_DH` adapted to the UR5e:
 - the robot's kinematics are built symbolically with SymPy, from the UR5e's standard DH parameters;
 - the fixed transforms from the URDF are included: the base rotation of π, and the 0.1365 m from `tool0` to `ee_link` (the point between the fingers);
-- the pose is the same 12-value vector (rotation matrix + position) that `PandaArm.calculate_RT` already produces;
+- the pose is the same 12-value vector (rotation matrix + position) that `UR5eArm.calculate_RT` already produces;
 - the symbolic Jacobian and the kinematics are compiled with numba;
 - `incremental_ik` runs the same loop as the Panda: start from the home pose, apply `q += pinv(J) · 0.1 · (A_final − A)`, stop when every value is within `atol`;
 - the Panda's `q[6] += π/4` is gone; it was a Panda flange offset.
 
 Other changes:
-- `panda_robot.py`: `calculateInverseKinematics` calls `incremental_ik` with `atol=1e-4` and at most 100 steps. Return values are unchanged, so no caller had to change.
-- `panda_frite_env_complete.py`: `create_IK_DH()` builds `IK_DH_UR5e` once, where it used to build the Panda's `IK_DH`.
+- `ur5e_robot.py`: `calculateInverseKinematics` calls `incremental_ik` with `atol=1e-4` and at most 100 steps. Return values are unchanged, so no caller had to change.
+- `ur5e_frite_env_complete.py`: `create_IK_DH()` builds `IK_DH_UR5e` once, where it used to build the Panda's `IK_DH`.
 
 ### Why this fix
 
@@ -184,7 +186,7 @@ The tilt step (`go_to_gripper_orientation_bullet`) **runs the IK result without 
 |---|---|---|---|
 | Remove the 2 families | 6 of 8 | configs | no: no shapes toward −y, and Agent<sub>o</sub> never learns that tilt |
 | **Reduce their tilt** (chosen) | 8 of 8, with −y less tilted | configs only | almost |
-| Move the robot base 10 to 15 cm toward the tube, with new home joints | 8 of 8, full tilt | `panda_robot.py` | yes |
+| Move the robot base 10 to 15 cm toward the tube, with new home joints | 8 of 8, full tilt | `ur5e_robot.py` | yes |
 
 ### Fix
 
@@ -231,7 +233,7 @@ Same `generate_db` test on kenobi (8 families × 3 goals), with the new configs:
 
 ### Question
 
-The top of the tube is attached at 3 points (`create_anchor_panda`): node 1 to `ee_link`, node 6 to the left finger with offset `[0.025, −0.01, −0.02]`, node 9 to the right finger with `[0.025, 0.01, −0.02]`. The offsets were tuned for the Panda's fingers. With the wrong offsets, the top of the tube would be twisted or stretched, and every database shape would inherit that.
+The top of the tube is attached at 3 points (`create_anchor_ur5e`): node 1 to `ee_link`, node 6 to the left finger with offset `[0.025, −0.01, −0.02]`, node 9 to the right finger with `[0.025, 0.01, −0.02]`. The offsets were tuned for the Panda's fingers. With the wrong offsets, the top of the tube would be twisted or stretched, and every database shape would inherit that.
 
 ### How it was checked (no screen)
 
@@ -291,7 +293,7 @@ An earlier version of this log said the tube was 7 cm wide and could not fit in 
 
 ### Fix
 
-`panda_robot.py`: `GRIPPER_OPEN = 0.0` and `GRIPPER_CLOSE = 0.025` (were 0.025 and 0.0). `set_initial_joints_positions` puts the fingers at `GRIPPER_OPEN`, so the robot now starts with them open, and the tube is attached between them, like with the Panda. `close_gripper()` uses `GRIPPER_CLOSE`, and the env doesn't call it.
+`ur5e_robot.py`: `GRIPPER_OPEN = 0.0` and `GRIPPER_CLOSE = 0.025` (were 0.025 and 0.0). `set_initial_joints_positions` puts the fingers at `GRIPPER_OPEN`, so the robot now starts with them open, and the tube is attached between them, like with the Panda. `close_gripper()` uses `GRIPPER_CLOSE`, and the env doesn't call it.
 
 ### Why this fix
 
@@ -326,8 +328,8 @@ When a tilt is out of reach, the IK still reaches the **orientation**, but the g
 
 ### Fix
 
-`panda_frite_env_complete.py`, `go_to_gripper_orientation_bullet`, before executing the IK result:
-- compute where the result would put the gripper (`panda_arm.forward_K`);
+`ur5e_frite_env_complete.py`, `go_to_gripper_orientation_bullet`, before executing the IK result:
+- compute where the result would put the gripper (`ur5e_arm.forward_K`);
 - if that is more than **1 cm** from the gripper's current position, or a joint is outside its limits, **don't move**: print `*** ... TILT REFUSED ... -> gripper NOT tilted !` and write a `TILT REFUSED` line to `log_env_rank*.txt`;
 - the function now returns `True` when the tilt was done and `False` when it was refused. No caller uses the value yet.
 
@@ -453,7 +455,7 @@ The three Hand-E `<collision>` blocks are commented out in `urdf/ur5e/ur5e_gripp
 | Option | Same as the paper | Removes the cause |
 |---|---|---|
 | **Remove the Hand-E collision shapes** (chosen) | yes: same as the Panda's URDF, tilts and boxes unchanged | yes |
-| Filter only the tube / Hand-E pair in the code (`setCollisionFilterPair` in `create_anchor_panda`, the tested variant) | yes | yes, and keeps the Hand-E's collision with the cube. Not chosen, to match the Panda's URDF |
+| Filter only the tube / Hand-E pair in the code (`setCollisionFilterPair` in `create_anchor_ur5e`, the tested variant) | yes | yes, and keeps the Hand-E's collision with the cube. Not chosen, to match the Panda's URDF |
 | Reduce the x tilt of families 2 and 6 to −0.40 | no | no: 20 s waits remain near −0.45 |
 | Narrow the boxes (the first plan) | no | no: families 2 and 6 failed even at 0.30 m |
 
@@ -635,7 +637,7 @@ Test time, the 6 tests at the same time: 3 h 26 (small 5 cm) to 5 h 59 (large 3 
 |---|---|---|
 | **The generator saves goals even when the move was refused** (`database_frite.py`, `write_floats_with_gripper_pos`) | It would save a target next to the tube shape from wherever the arm actually is. With 0 refusals now, it no longer happens in tests, but nothing prevents it | Skip the goal, or save the real `ee_pose`, when the move is refused |
 | **Regenerate every `db.txt`, then retrain Agent<sub>o</sub> and Agent<sub>p</sub>** | Every shipped database and every trained model comes from the Panda | After the points above |
-| **Motor force** hard-coded at 500 in `panda_robot.py`; `joint_motor_control_force` in the configs is read but never used | No effect measured (problem 3) | Use the config value if the motors are ever tuned |
+| **Motor force** hard-coded at 500 in `ur5e_robot.py`; `joint_motor_control_force` in the configs is read but never used | No effect measured (problem 3) | Use the config value if the motors are ever tuned |
 | **Orientation drift during a move**: up to 9.3° at a family 6 corner (−y side, 0.40 m) in the search with the fix, against 1.8° for family 2 | The move keeps the orientation, so the gripper should not turn; does not block (point reached, 1.6 s wait) | Check the `max_drift_deg` column of `family_reach_search.csv` per family |
 | **ROS path** (`test_real`) is still written for the real Panda (`panda_link0`) | Only used with the real robot | Leave until a real UR5e is used |
 | `ik_dh.py` (Panda) is still in the repo, unused | Only useful to switch back to the Panda | Keep |
