@@ -50,6 +50,7 @@ parser.add_argument('--mode', default='train', type=str) # mode = 'train' or 'te
 parser.add_argument('--gui', default=False, type=bool) # use gui to see graphic results
 parser.add_argument('--config_file', default='./configs/default/default.json', type=str)
 parser.add_argument('--n_envs', default=None, type=int) # parallel envs for training, like mpirun -n N (overrides "crossq": {"n_envs"}, sets gradient_steps = N)
+parser.add_argument('--no_wandb', action='store_true') # train without logging to W&B (the reward .txt files and the "log" file are still written)
 
 args = parser.parse_args()
 
@@ -316,14 +317,18 @@ def main():
 		# writes mean/min/max_rewards.txt, saves every log_interval episodes, stops after n_episodes
 		callback = EpisodeLoggerCallback(n_envs=crossq_n_envs, n_episodes=n_episodes, log_interval=crossq_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log, checkpoint_interval=crossq_config.get("checkpoint_interval", 0))
 
-		init_wandb(args.config_file, json_decoder.config_data, crossq_n_envs)
+		if args.no_wandb:
+			print("W&B off (--no_wandb)")
+		else:
+			init_wandb(args.config_file, json_decoder.config_data, crossq_n_envs)
 
 		# upper bound : the callback stops training after n_episodes (x n_envs) episodes
 		model.learn(total_timesteps=n_episodes * n_steps * crossq_n_envs, callback=callback, reset_num_timesteps=not crossq_load)
 
 		save_model(model, model_path)
 		vec_env.close()
-		wandb.finish()
+		if not args.no_wandb:
+			wandb.finish()
 		print("end mode train !")
 		print("time elapsed = {}".format(datetime.now()-start))
 		file_log.write("end mode train !\n")
