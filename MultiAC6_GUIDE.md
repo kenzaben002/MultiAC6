@@ -187,6 +187,7 @@ cp ./trains_tests/simulation/train/Agent_o/env_rotation_gripper/model.zip \
 #    or by --n_envs N on the command line, which replaces `mpirun -n N`
 #    n_episodes is the TOTAL with n_envs = 1, not per MPI rank as in the paper (Annex A.4, point 7)
 #    reward_max, reward_mean, reward_dtw, AC3 and AC6 have n_envs = 32 in their config
+#    add --no_wandb (here or in step 1) to train without logging to W&B
 python main_json.py --mode train --config_file ./trains_tests/simulation/train/Agent_p/reward_max/config.json
 
 # 4) copy both model.zip files into a test folder, then test in simulation
