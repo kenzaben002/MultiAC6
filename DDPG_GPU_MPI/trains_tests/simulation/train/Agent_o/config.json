@@ -11,7 +11,7 @@
 				"id_frite_to_follow": [ [31, 15], [13, 10], [18, 14], [28, 53] ],
 				"under_id_frite_to_follow": [ [63, 38], [58, 54], [42, 37], [23, 32] ]
 		},
-		"panda_parameters": {
+		"ur5e_parameters": {
 			"dt_factor": 1.0,
 			"joint_motor_control_force": 100.0,
 			"orientation_gripper": {
@@ -22,7 +22,7 @@
 		"rotation_gripper_parameters": {
 			"num_states": 18,
 			"num_actions" : 3,
-			"name": "PandaFriteEnvRotationGripper-v0"
+			"name": "UR5eFriteEnvRotationGripper-v0"
 		},
 		"reward_parameters": {
 			"distance_threshold": 0.0524,
@@ -31,7 +31,7 @@
 		},
 		"time_set_action": 2.0,
 		"is_ros_version": false,
-		"name": "PandaFriteEnvComplete-v0",
+		"name": "UR5eFriteEnvComplete-v0",
 		"vtk_file_name": "frite.vtk",
 		"random_seed": 9527,
 		"do_reset_env": true,
@@ -81,7 +81,7 @@
 		"n_episodes": 1920,
 		"n_steps": 100
 	},
-	"ddpg": {
+	"crossq": {
 		 "log_interval": 2,
 		 "early_stop": true,
 		 "batch_size": 256,
