@@ -81,9 +81,9 @@ pip install -r requirements.txt
 
 <br>By changing some parameters, you can define different behavior during training and testing mode. 
 <br>The initial rotation gripper :
-<br>'env'/'panda_parameters'/'orientation_gripper'/'index' : 0 = 'from_initial' (set the initial orientation), 1 = 'from db' (set the orientation value contained in db file), 2 = 'from_agent' (set the orientation given by Agent<sub>o</sub>).
+<br>'env'/'ur5e_parameters'/'orientation_gripper'/'index' : 0 = 'from_initial' (set the initial orientation), 1 = 'from db' (set the orientation value contained in db file), 2 = 'from_agent' (set the orientation given by Agent<sub>o</sub>).
 <br>Early stop in training (branch `cross-q` only) :
-<br>'ddpg'/'early_stop' : true = a training episode ends at the first success, false or missing = it runs the full 'n_steps', as in the paper. The train configs of Agent<sub>o</sub> and of Agent<sub>p</sub> `reward_max` set it to true. Test mode is not affected.
+<br>'crossq'/'early_stop' : true = a training episode ends at the first success, false or missing = it runs the full 'n_steps', as in the paper. The train configs of Agent<sub>o</sub> and of Agent<sub>p</sub> `reward_max` set it to true. Test mode is not affected.
 <br>The reward calculation method :
 <br>'env'/'reward_parameters'/'reward_index' : 0 = 'mean' (mean distance error), 1 = 'max' (max distance error), 2 = 'dtw' (sum distance error).
 <br>The action space :
@@ -200,7 +200,8 @@ The `AC3` and `AC6` folders use the databases without initial rotation ('generat
 <br>The paper trains both agents with DDPG, and the `sbx-work` branch with the DDPG of sbx (Stable Baselines Jax). This branch (`cross-q`) trains and loads both agents with <b>CrossQ</b>, also from sbx (`from sbx import CrossQ`, sbx ≥ 0.28 checked), to compare the two.
 <br>It uses the hyperparameters of ManeuverNet (Deflesselle et al., arXiv 2602.14726, Table II), which are also sbx CrossQ's defaults: learning rate 1e-3 for actor and critic, actor [256, 256], critics [1024, 1024], γ = 0.99, batch size 256, learning after 100 transitions, the actor updated once every 3 critic updates (`policy_delay` = 3), and Batch Renormalization with momentum 0.99 and a 100 000-step warm-up. ManeuverNet trains 1 env with one update per transition; with 32 envs, `gradient_steps` = 32 keeps that ratio. The config's `max_memory_size` sets the buffer.
 <br>What differs: no Ornstein–Uhlenbeck noise (CrossQ explores with its stochastic policy and an automatically tuned entropy bonus), no target network (so no τ), and CrossQ's own parts: Batch Renormalization in the networks, 2 critics, Adam with β<sub>1</sub> = 0.5. Details: 'MultiAC6_GUIDE.md', Annex D.
-<br>The config section keeps its name `"ddpg"`, so the config files are the same as on `sbx-work`.
+<br>The config section is called `"crossq"` (it was `"ddpg"`, as on `sbx-work`): rename it in a config copied from `sbx-work` or from the paper's code.
+<br>Names follow the robot, the UR5e: the Gym package is `gym_ur5e_frite` (was `gym_panda_frite`), the envs are `UR5eFriteEnvComplete-v0` and `UR5eFriteEnvRotationGripper-v0` (were `PandaFriteEnv...`), the arm class is `UR5eArm` in `ur5e_robot.py`, and the config section `"panda_parameters"` is `"ur5e_parameters"`. The weight folders keep their names (`env_panda`, `env_rotation_gripper`), and so do the ROS frames of the real-robot code.
 <br>Train Agent<sub>o</sub> first: with orientation index 2, the Agent<sub>p</sub> env loads Agent<sub>o</sub>'s 'model.zip' as a CrossQ model.
 
 ## How to train Agent<sub>o</sub>
@@ -224,7 +225,7 @@ cd DDPG_GPU_MPI
 python main_json.py --mode train --config_file './trains_tests/simulation/train/Agent_p/reward_max/config.json'
 ```
 
-<br>Agent<sub>p</sub> runs 32 PyBullet simulations in parallel, like the 32 MPI ranks: `reward_max/config.json` sets `"ddpg": {"n_envs": 32, "batch_size": 256, "gradient_steps": 32, "max_memory_size": 1000000}`, so its 100 `n_episodes` give 100 × 32 = 3200 episodes, with one update per transition on 256 samples, as in ManeuverNet. It needs about 35 GB of RAM and 32 free cores, and took about 26 h on kenobi with DDPG and full 300-step episodes (not yet measured with CrossQ).
+<br>Agent<sub>p</sub> runs 32 PyBullet simulations in parallel, like the 32 MPI ranks: `reward_max/config.json` sets `"crossq": {"n_envs": 32, "batch_size": 256, "gradient_steps": 32, "max_memory_size": 1000000}`, so its 100 `n_episodes` give 100 × 32 = 3200 episodes, with one update per transition on 256 samples, as in ManeuverNet. It needs about 35 GB of RAM and 32 free cores, and took about 26 h on kenobi with DDPG and full 300-step episodes (not yet measured with CrossQ).
 <br>On this branch `reward_max/config.json` also sets `"early_stop": true`: an episode ends at the first success, so a run is much shorter than with full episodes (about 1 h 08 min with DDPG, before commit `a287fdc`). Remove the key, or set it to false, to train with full 300-step episodes as in the paper.
 <br>Besides `env_panda/model.zip` (the last save), training keeps `env_panda/model_best.zip` (the round with the best mean reward) and, every 5 rounds (`"checkpoint_interval": 5`), `env_panda/checkpoints/model_round_XXX.zip`. To test one of them, copy it as `model.zip` into the test folder.
 <br>`--n_envs N` on the command line replaces `mpirun -n N`: it overrides the config's `n_envs` and sets `gradient_steps` to N (`n_episodes` is then per env, as it was per rank). All Agent<sub>p</sub> configs and the `AC3` and `AC6` baselines now use `"batch_size": 256, "gradient_steps": 32`. With DDPG, 32 updates per step collapsed for `reward_max` (see 'MultiAC6_GUIDE.md', Annex A.4, point 2); CrossQ is designed for one update per transition, but watch the first rounds. For example, on a machine with fewer cores (the script prints a warning if the buffer cannot hold all the transitions):
