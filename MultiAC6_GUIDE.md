@@ -25,6 +25,7 @@ On `main`, both agents were trained with a hand-written PyTorch DDPG run in para
 - [Annex B: how sbx works and what it needs](#annex-b-how-sbx-works-and-what-it-needs)
 - [Annex C: switching the simulated robot to the UR5e](#annex-c-switching-the-simulated-robot-to-the-ur5e)
 - [Annex D: from sbx DDPG to sbx CrossQ (branch `cross-q`)](#annex-d-from-sbx-ddpg-to-sbx-crossq-branch-cross-q)
+- [Annex E: names after the robot and the algorithm](#annex-e-names-after-the-robot-and-the-algorithm)
 
 ---
 
@@ -34,7 +35,7 @@ On `main`, both agents were trained with a hand-written PyTorch DDPG run in para
 flowchart LR
     DB[(db.txt<br/>target shapes +<br/>tube/gripper params)] --> ENV
     subgraph Episode
-      AO[Agent_o<br/>CrossQ, 18 → 3<br/>runs once at reset] -->|initial gripper<br/>Euler angles| ENV[PandaFriteEnvComplete<br/>PyBullet: UR5e + soft tube]
+      AO[Agent_o<br/>CrossQ, 18 → 3<br/>runs once at reset] -->|initial gripper<br/>Euler angles| ENV[UR5eFriteEnvComplete<br/>PyBullet: UR5e + soft tube]
       ENV -->|obs: gripper pos/vel,<br/>4 tracked points, 4 goal points| AP[Agent_p<br/>CrossQ, 30 → 3<br/>runs every step]
       AP -->|Δ position in [-1,1]³| ENV
     end
@@ -68,7 +69,7 @@ flowchart LR
 | File | Role | Uses | Used by |
 |---|---|---|---|
 | `main_json.py` | **Main entry point for Agent<sub>p</sub>** (and for MultiAC6 as a whole). Modes: `train`, `test`, `test_real`, `generate_db`. Builds the env, trains or loads an sbx CrossQ (DDPG on `sbx-work`), logs results. | `sbx_utils`, `database_frite`, `json_decoder`, `environment`, reward wrappers | you (CLI) |
-| `main_rotation_gripper.py` | **Entry point for Agent<sub>o</sub>**. Modes: `train`, `test`. Its env is pure NumPy with no physics. | `sbx_utils`, `database_frite`, `json_decoder`, `PandaFriteEnvRotationGripper` | you (CLI) |
+| `main_rotation_gripper.py` | **Entry point for Agent<sub>o</sub>**. Modes: `train`, `test`. Its env is pure NumPy with no physics. | `sbx_utils`, `database_frite`, `json_decoder`, `UR5eFriteEnvRotationGripper` | you (CLI) |
 | `sbx_utils.py` | **New on this branch.** The glue between the custom envs and sbx: `BulletEnvAdapter`, `EpisodeLoggerCallback`, `make_crossq`, `load_crossq`, `save_model`, `predict` (on `sbx-work`: `make_ddpg`, `load_ddpg` and the OU noise). | `sbx`, `stable_baselines3`, `gymnasium` | both `main_*.py` |
 | `database_frite.py` | `Database_Frite`: loads `db.txt` into a dict keyed by the 18-value parameter tuple, samples random targets, and generates new databases by moving the simulated gripper to random points. | the env (via `set_env`) | mains, envs |
 | `json_decoder.py` | `JsonDecoder`: loads `config.json`. `config_dir_name` (the folder that holds the config) is the base path for **every** other file: db, vtk, weights, logs. | — | everything |
@@ -79,21 +80,21 @@ flowchart LR
 | `main_box.py` | **Legacy debug tool.** Tests whether the corners of the pose space are reachable by inverse kinematics (IK). Still imports `DDPGagent` and MPI. | old stack | you |
 | `main_test_database_json.py` | **Legacy.** Tests a trained Agent<sub>p</sub> on a database, with selection and trajectory logs. Not migrated: it still loads `actor.pth` and `critic.pth`. | old stack | you |
 
-### 2.3 `DDPG_GPU_MPI/gym_panda_frite/`: the Gym package
+### 2.3 `DDPG_GPU_MPI/gym_ur5e_frite/`: the Gym package
 
 | File | Role |
 |---|---|
-| `__init__.py` | Registers `PandaFriteEnvComplete-v0` and `PandaFriteEnvRotationGripper-v0` with **old `gym`**. `gym.make(name, ...)` resolves through here. |
+| `__init__.py` | Registers `UR5eFriteEnvComplete-v0` and `UR5eFriteEnvRotationGripper-v0` with **old `gym`**. `gym.make(name, ...)` resolves through here. |
 | `envs/__init__.py` | Exports the env classes and reward wrappers. |
 | `envs/environment.py` | `Environment`: connects PyBullet (GUI or DIRECT), resets the deformable world, sets gravity and `numSubSteps`. It runs `p.stepSimulation()` in a **background thread**, so physics runs continuously and is not stepped by the RL loop. |
-| `envs/panda_frite_env_complete.py` | **The main environment** (about 1,900 lines). Loads the plane, Panda, cube and tube; anchors the tube; defines spaces; applies actions through IK; waits for the tube to settle; builds observations; hosts the frozen Agent<sub>o</sub> (now an sbx model); contains the full ROS real-robot path. |
-| `envs/panda_frite_env_wrapper_reward_max.py` | Reward = −max over the 4 points of the distance to the goal. Also detects explosions (a point more than 2 m from its goal). **This is the reward used in the paper.** |
-| `envs/panda_frite_env_wrapper_reward_mean.py` | Reward = −mean distance. |
-| `envs/panda_frite_env_wrapper_reward_dtw.py` | Reward = −sum of distances (named "dtw" in the code). |
-| `envs/panda_frite_env_rotation_gripper.py` | Agent<sub>o</sub>'s env. No physics; the reward is the distance between the chosen and desired Euler angles. |
-| `envs/panda_robot.py` | `PandaArm` (name kept; now drives the **UR5e**, see Annex C): loads `urdf/ur5e/ur5e_gripper.urdf`, finds joints and links by name, reads joint limits from the URDF, does IK with `IK_DH_UR5e.incremental_ik` (`ik_dh_ur5e.py`) and FK with the UR5e DH model (`forward_K`), executes joint targets, reads end-effector pose and velocity. End effector = link `ee_link`. |
+| `envs/ur5e_frite_env_complete.py` | **The main environment** (about 1,900 lines). Loads the plane, UR5e, cube and tube; anchors the tube; defines spaces; applies actions through IK; waits for the tube to settle; builds observations; hosts the frozen Agent<sub>o</sub> (now an sbx model); contains the full ROS real-robot path. |
+| `envs/ur5e_frite_env_wrapper_reward_max.py` | Reward = −max over the 4 points of the distance to the goal. Also detects explosions (a point more than 2 m from its goal). **This is the reward used in the paper.** |
+| `envs/ur5e_frite_env_wrapper_reward_mean.py` | Reward = −mean distance. |
+| `envs/ur5e_frite_env_wrapper_reward_dtw.py` | Reward = −sum of distances (named "dtw" in the code). |
+| `envs/ur5e_frite_env_rotation_gripper.py` | Agent<sub>o</sub>'s env. No physics; the reward is the distance between the chosen and desired Euler angles. |
+| `envs/ur5e_robot.py` | `UR5eArm` (was `PandaArm`; drives the **UR5e**, see Annex C): loads `urdf/ur5e/ur5e_gripper.urdf`, finds joints and links by name, reads joint limits from the URDF, does IK with `IK_DH_UR5e.incremental_ik` (`ik_dh_ur5e.py`) and FK with the UR5e DH model (`forward_K`), executes joint targets, reads end-effector pose and velocity. End effector = link `ee_link`. |
 | `envs/ik_dh.py` | `IK_DH`: Panda-only. Builds symbolic forward kinematics and the Jacobian from Franka's **Craig DH parameters** with SymPy and solves IK incrementally. **No longer used** since the UR5e switch; kept for the Panda. |
-| `envs/ik_dh_ur5e.py` | `IK_DH_UR5e`: the same method as `IK_DH` (symbolic DH with SymPy, symbolic Jacobian, numba, `incremental_ik` from the home pose) for the UR5e's standard DH parameters plus the URDF's fixed transforms. Built once by the env (`create_IK_DH()`) and used by `PandaArm.calculateInverseKinematics`. See `UR5E_CHANGES_LOG.md`, problem 4. |
+| `envs/ik_dh_ur5e.py` | `IK_DH_UR5e`: the same method as `IK_DH` (symbolic DH with SymPy, symbolic Jacobian, numba, `incremental_ik` from the home pose) for the UR5e's standard DH parameters plus the URDF's fixed transforms. Built once by the env (`create_IK_DH()`) and used by `UR5eArm.calculateInverseKinematics`. See `UR5E_CHANGES_LOG.md`, problem 4. |
 | `envs/debug_gui.py` | Draws text, lines, crosses and boxes in the PyBullet GUI. |
 | `envs/urdf/` | Robot and scene models (section 4). |
 | `envs/vtk/frite.vtk` | Default tetrahedral mesh of the tube. `vtk/meshes/parallelepiped_cell_size_*.vtk` are alternative meshes of a block-shaped object. |
@@ -107,9 +108,9 @@ flowchart TD
     MJ -->|train| VE["DummyVecEnv / SubprocVecEnv<br/>(n_envs copies)"]
     VE --> AD[sbx_utils.BulletEnvAdapter]
     AD --> RW[RewardMax / Mean / DTW wrapper]
-    RW --> PE[PandaFriteEnvComplete]
+    RW --> PE[UR5eFriteEnvComplete]
     PE --> ENVPB[environment.Environment<br/>PyBullet + stepping thread]
-    PE --> PA["panda_robot.PandaArm (UR5e)<br/>IK_DH_UR5e IK + DH forward_K"]
+    PE --> PA["ur5e_robot.UR5eArm (UR5e)<br/>IK_DH_UR5e IK + DH forward_K"]
     PE -->|builds once| IK[ik_dh_ur5e.IK_DH_UR5e]
     PA --> IK
     PE --> DBF[database_frite.Database_Frite] --> DBT[(db.txt)]
@@ -120,7 +121,7 @@ flowchart TD
     SBX --> CB[EpisodeLoggerCallback] --> OUT[(mean/min/max_rewards.txt<br/>log_main_json.txt<br/>env_panda/model.zip<br/>model_best.zip)]
 ```
 
-Agent<sub>o</sub> training (`main_rotation_gripper.py`) follows the same pattern with `PandaFriteEnvRotationGripper` and no PyBullet. Its output is `env_rotation_gripper/model.zip`.
+Agent<sub>o</sub> training (`main_rotation_gripper.py`) follows the same pattern with `UR5eFriteEnvRotationGripper` and no PyBullet. Its output is `env_rotation_gripper/model.zip`.
 
 ---
 
@@ -182,7 +183,7 @@ mkdir -p ./trains_tests/simulation/train/Agent_p/reward_max/env_rotation_gripper
 cp ./trains_tests/simulation/train/Agent_o/env_rotation_gripper/model.zip \
    ./trains_tests/simulation/train/Agent_p/reward_max/env_rotation_gripper/
 
-# 3) train Agent_p (slow: soft-body physics). Parallel envs set by "ddpg": {"n_envs": N},
+# 3) train Agent_p (slow: soft-body physics). Parallel envs set by "crossq": {"n_envs": N},
 #    or by --n_envs N on the command line, which replaces `mpirun -n N`
 #    n_episodes is the TOTAL with n_envs = 1, not per MPI rank as in the paper (Annex A.4, point 7)
 #    reward_max, reward_mean, reward_dtw, AC3 and AC6 have n_envs = 32 in their config
@@ -217,7 +218,7 @@ For each episode, test mode prints the initial error, each action, and the dista
 
 ### 4.1 Why each model is there
 
-- **`ur5e_gripper.urdf`** gives PyBullet the arm's kinematic chain, joint limits, and the links used for anchors: `ee_link` (the point between the Hand-E fingers, 0.1365 m beyond the flange) is the end effector, and `hande_left_finger` / `hande_right_finger` are the fingers. Their indices are looked up by name at load time. IK is done by `IK_DH_UR5e` (`ik_dh_ur5e.py`); the action-validity check uses the analytic UR5e DH model (`PandaArm.forward_K`). With the Panda, link 9 was the end effector, links 10 and 11 the fingers, and IK used `IK_DH` (Craig DH, `d7` = 0.2104 m).
+- **`ur5e_gripper.urdf`** gives PyBullet the arm's kinematic chain, joint limits, and the links used for anchors: `ee_link` (the point between the Hand-E fingers, 0.1365 m beyond the flange) is the end effector, and `hande_left_finger` / `hande_right_finger` are the fingers. Their indices are looked up by name at load time. IK is done by `IK_DH_UR5e` (`ik_dh_ur5e.py`); the action-validity check uses the analytic UR5e DH model (`UR5eArm.forward_K`). With the Panda, link 9 was the end effector, links 10 and 11 the fingers, and IK used `IK_DH` (Craig DH, `d7` = 0.2104 m).
 - **`my_cube.urdf`** is a rigid, fixed pedestal. The tube's bottom nodes (0, 2, 3, 4, 5) are pinned to it with `createSoftBodyAnchor`.
 - **`plane.urdf`** is visual context and a floor.
 - **`frite.vtk`** is a Gmsh tetrahedral cylinder: radius 3.5 cm, height 1.03 m, 70 points, 104 cells. Node 0 is the bottom centre and node 1 the top centre. The top nodes are anchored to the gripper: node 1 to the end effector, node 6 to the left finger, node 9 to the right finger. The finger anchor offsets were tuned for the Panda's finger frames, but PyBullet ignores them for this tube (Annex C.5).
@@ -262,7 +263,7 @@ The envs do not use `reset()` and `step()`. They expose:
 
 `BulletEnvAdapter` (Annex B) translates this API to Gymnasium for sbx.
 
-### 5.2 Agent<sub>p</sub>: the position agent (`PandaFriteEnvComplete` + reward wrapper)
+### 5.2 Agent<sub>p</sub>: the position agent (`UR5eFriteEnvComplete` + reward wrapper)
 
 **Action** (`action_space.index`):
 
@@ -275,7 +276,7 @@ The envs do not use `reset()` and `step()`. They expose:
 
 An action is executed only if all three checks pass; otherwise it is skipped and the skip is logged in `log_env_rank*.txt`:
 1. the IK solution is within joint limits;
-2. its FK position (`PandaArm.forward_K`, UR5e DH model) is inside `pos_space`;
+2. its FK position (`UR5eArm.forward_K`, UR5e DH model) is inside `pos_space`;
 3. it lands within 1 cm of the requested position.
 
 **Observation** (`get_obs_bullet`):
@@ -306,7 +307,7 @@ Here dᵢ is the Euclidean distance between tracked point i and its goal. The re
 
 **Targets**: each reset samples a random (parameter set, deformation) pair from `db.txt` using the env's seeded `np_random`. The parameter set also resets `pos_space` and `goal_space`, the tube's E/NU, `dt`, and the desired initial orientation.
 
-### 5.3 Agent<sub>o</sub>: the orientation agent (`PandaFriteEnvRotationGripper`)
+### 5.3 Agent<sub>o</sub>: the orientation agent (`UR5eFriteEnvRotationGripper`)
 
 | | |
 |---|---|
@@ -316,7 +317,7 @@ Here dᵢ is the Euclidean distance between tracked point i and its goal. The re
 | Done | distance < threshold (0.0175, 0.0349 or 0.0524 rad, i.e. 1°, 2°, 3°) |
 | Physics | none. Very fast, so 100 steps per episode × 60 episodes is cheap. |
 
-**How MultiAC6 uses it**: when `orientation_gripper.index = 2` (`from_agent`), `PandaFriteEnvComplete` loads Agent<sub>o</sub> as a **frozen** sbx model. At every reset it calls `predict([0,0,0] + goal + desired)` and rotates the gripper by the result **before** Agent<sub>p</sub> starts. The other options are `0 = from_initial` (no rotation, as in AC3/AC6) and `1 = from_db` (the database's ground-truth rotation; used in the Agent<sub>p</sub> training configs and in `MultiAC6Star`).
+**How MultiAC6 uses it**: when `orientation_gripper.index = 2` (`from_agent`), `UR5eFriteEnvComplete` loads Agent<sub>o</sub> as a **frozen** sbx model. At every reset it calls `predict([0,0,0] + goal + desired)` and rotates the gripper by the result **before** Agent<sub>p</sub> starts. The other options are `0 = from_initial` (no rotation, as in AC3/AC6) and `1 = from_db` (the database's ground-truth rotation; used in the Agent<sub>p</sub> training configs and in `MultiAC6Star`).
 
 > **Note on Agent<sub>o</sub>'s input.** As coded, the desired angles are both part of the observation (indices 15–17) and the reward target. The agent can therefore score well by copying them. Check that this matches the paper's intent. If Agent<sub>o</sub> should infer the orientation from the goal shape alone, those 3 inputs would have to be removed.
 
@@ -327,7 +328,7 @@ sequenceDiagram
     participant SBX as sbx CrossQ
     participant AD as BulletEnvAdapter
     participant W as Reward wrapper
-    participant E as PandaFriteEnvComplete
+    participant E as UR5eFriteEnvComplete
     SBX->>AD: reset()
     AD->>E: reset_env_bullet() (reload world)
     AD->>W: reset_bullet()
@@ -397,7 +398,7 @@ Paths are written as `section.key`.
 | `env.pybullet_parameters.time_step`, `n_substeps`, `time_step_sleep` | Physics timing (sets `dt`). |
 | `env.frite_parameters.E`, `NU` | Default tube material (the db overrides it at each reset). |
 | `env.frite_parameters.id_frite_to_follow`, `under_id_frite_to_follow` | Mesh node pairs for the 4 tracked points and their normals. |
-| `env.panda_parameters.orientation_gripper.index` | 0 from_initial, 1 from_db, **2 from_agent (MultiAC6)**. |
+| `env.ur5e_parameters.orientation_gripper.index` | 0 from_initial, 1 from_db, **2 from_agent (MultiAC6)**. |
 | `env.rotation_gripper_parameters` | Agent<sub>o</sub>'s env name, plus `num_states` and `num_actions`. Only the legacy loader used the last two. |
 | `env.reward_parameters.reward_index`, `distance_threshold` | 0 mean, **1 max**, 2 dtw; success threshold. |
 | `env.is_ros_version` | `true` = real robot (ROS) path; `false` = PyBullet. |
@@ -412,7 +413,7 @@ Paths are written as `section.key`.
 | `ddpg.batch_size`, `max_memory_size`, `log_interval`, `load` | Used by sbx. `load: true` resumes from `model.zip`. |
 | `ddpg.n_envs` | **New, optional (default 1).** Number of parallel simulations; replaces MPI ranks. With 1, `n_episodes` is the **total**, not per rank: see Annex A.4, point 7. |
 | `ddpg.gradient_steps` | **New, optional (default 1).** Gradient updates per env step. |
-| `ddpg.early_stop` | **Branch `cross-q` only, optional (default false).** `true`: a training episode ends at the first success (`terminated=True`). `false`: it runs the full `n_steps`, as in the paper. Set to `true` in `train/Agent_o` and `train/Agent_p/reward_max`. Test mode is not affected. See Annex D.6. |
+| `crossq.early_stop` | **Branch `cross-q` only, optional (default false).** `true`: a training episode ends at the first success (`terminated=True`). `false`: it runs the full `n_steps`, as in the paper. Set to `true` in `train/Agent_o` and `train/Agent_p/reward_max`. Test mode is not affected. See Annex D.6. |
 | `ddpg.checkpoint_interval` | **New, optional (default 0 = off).** Every N rounds, also saves the model to `checkpoints/model_round_XXX.zip` next to `model.zip`, never overwritten. `reward_max` uses 5 (20 files of about 3.4 MB). Whatever this value, the round with the best mean training reward is kept in `model_best.zip`. |
 | `--n_envs N` (command line) | **New, optional.** Overrides `ddpg.n_envs` and sets `gradient_steps = N`, like `mpirun -n N` did: `n_episodes` rounds of N episodes, one update per transition. Prints a warning if `max_memory_size` cannot hold all `n_episodes × n_steps × N` transitions. Works for `main_json.py` and `main_rotation_gripper.py`. **Do not use it with `reward_max`'s current config**: it would set `gradient_steps = 32` on top of `batch_size = 4096` (A.4 point 2). |
 | `ddpg.cuda` | **Ignored by sbx.** JAX picks the GPU if `jax[cuda]` is installed. |
@@ -455,7 +456,7 @@ For each family:
 ## 9. Known pitfalls
 
 1. **`--gui` is `type=bool`.** Any non-empty string is `True`, including `--gui false`. To disable the GUI, leave the flag out.
-2. **ROS imports are commented out** (the `"""` block at the top of `panda_frite_env_complete.py`). `test_real` and any config with `is_ros_version: true` fail with `NameError: rospy` until you uncomment them in a ROS environment.
+2. **ROS imports are commented out** (the `"""` block at the top of `ur5e_frite_env_complete.py`). `test_real` and any config with `is_ros_version: true` fail with `NameError: rospy` until you uncomment them in a ROS environment.
 3. **Old weights do not load.** sbx expects `env_panda/model.zip` and `env_rotation_gripper/model.zip`. Any config with orientation index 2 fails at env construction if Agent<sub>o</sub>'s `model.zip` is missing.
 4. **`main_box.py` and `main_test_database_json.py` are not migrated.** They still need `torch`, `mpi4py` and `.pth` files.
 5. **Start-up is slow** (SymPy IK set-up, then JAX JIT compilation on the first update). This is normal. With the UR5e, the SymPy set-up builds `IK_DH_UR5e` instead (about 5 s).
@@ -496,7 +497,7 @@ flowchart LR
 | `sbx_utils.py` | — | **New.** Adapter, callback, model factory, load, save, predict (B.3) |
 | `main_json.py` | MPI rank, `DDPGagent`, `OUNoise`, hand loop, MPI allreduce logging, `agent.save()` | `build_env` / `make_train_env` factories; `DummyVecEnv` or `SubprocVecEnv` of `BulletEnvAdapter`; `make_ddpg` / `load_ddpg`; `model.learn(callback=EpisodeLoggerCallback)`; `predict(model, state)` in test and test_real; JAX env var set before imports |
 | `main_rotation_gripper.py` | same pattern, MPI | `DummyVecEnv` of adapters (no physics, so one process is enough); same sbx calls |
-| `panda_frite_env_complete.py` | `from ddpg import DDPGagent`; Agent<sub>o</sub> always created and loaded from `.pth` | `from sbx import DDPG`; Agent<sub>o</sub> loaded with `DDPG.load(env_rotation_gripper/model.zip)` **only if** orientation index = 2; new `predict_gripper_orientation()` used in both the bullet and ROS reset paths |
+| `ur5e_frite_env_complete.py` | `from ddpg import DDPGagent`; Agent<sub>o</sub> always created and loaded from `.pth` | `from sbx import DDPG`; Agent<sub>o</sub> loaded with `DDPG.load(env_rotation_gripper/model.zip)` **only if** orientation index = 2; new `predict_gripper_orientation()` used in both the bullet and ROS reset paths |
 | `ddpg.py`, `models.py`, `utils.py` | used | untouched, now legacy |
 
 ### A.3 Mapping the old loop to sbx
@@ -527,7 +528,7 @@ These come from the switch itself. Check them before comparing new results with 
    - **Why:** the first version returned `terminated=True` on success. Agent<sub>p</sub> (`reward_max`) then trained in about 2 h instead of the paper's 2.5 days: the callback stops after 3200 *episodes*, and those episodes were much shorter than 300 steps, so the run did far fewer steps, with no data about holding the shape.
    - **`done` in the buffer, as before:** in sbx, `terminated` both ends the episode and is the `done` stored in the buffer. With `terminated=False` alone, the buffer would never get `done=True`. The old code stored `done=True` at every step where the goal was reached (target `r`, no future value), while the episode went on. `GoalDoneReplayBuffer` (`sbx_utils.py`) restores that: its `add()` stores `info['goal_reached']` as `done`. It is set in `ddpg_kwargs` (so in `make_ddpg`) and in `load_ddpg`, with `handle_timeout_termination=False`, so the stored `done` is exactly the goal flag, also at step 300, like the old `memory.push(..., done)`.
    - Test mode is not affected: it calls `step_bullet` directly and still stops counting at `done`.
-   - On branch `cross-q`, ending on success is back as an option, `ddpg.early_stop` (Annex D.6).
+   - On branch `cross-q`, ending on success is back as an option, `crossq.early_stop` (Annex D.6).
 2. **Update-to-data ratio and effective batch.**
    - Old: for each step of all 32 ranks, there was 1 synchronised update with gradients summed over 32 × 128 samples.
    - New: for each vec-env step (n_envs transitions), there is 1 update on 128 samples from the shared buffer.
@@ -643,7 +644,7 @@ All of this is one `jax.jit` function. It is compiled on the first call (a few s
 | A **stopping rule** | `learn()` needs `total_timesteps` | upper bound `n_episodes × n_steps × n_envs`, plus the callback returning `False` after `n_episodes` |
 | **Save, load, inference** | Checkpoints and deployment | `save_model()` → `model.zip`; `load_ddpg()` (with `env=` to continue training, which also re-attaches the noise); `predict()` = `model.predict(deterministic=True)` |
 | **Python packages**: `sbx-rl` (pulls `stable-baselines3`, `flax`, `optax`, `tensorflow-probability`), `jax` (+ `jax[cuda12]` for GPU), `gymnasium` | — | `requirements.txt` |
-| **JAX memory settings set before JAX is imported** | By default JAX grabs 75% of the GPU at start-up; with several processes (workers each holding a frozen Agent<sub>o</sub>, plus the learner) that runs out of memory | `os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")` at the very top of both mains and in `panda_frite_env_complete.py`, before `import sbx` |
+| **JAX memory settings set before JAX is imported** | By default JAX grabs 75% of the GPU at start-up; with several processes (workers each holding a frozen Agent<sub>o</sub>, plus the learner) that runs out of memory | `os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")` at the very top of both mains and in `ur5e_frite_env_complete.py`, before `import sbx` |
 
 ### B.4 Data flow during `model.learn()`
 
@@ -698,11 +699,11 @@ Every problem met while testing the switch, with its cause, the tests that found
 | `envs/urdf/ur5e/ur5e_gripper.urdf` | **New.** Copy of the UR5e + Hand-E URDF. Every `package://ur_description/meshes/` and `package://robotiq_description/meshes/` path was rewritten to `meshes/`. The Hand-E's three `<collision>` blocks (body and fingers) are commented out. | `package://` paths are a ROS convention; PyBullet cannot resolve them. Paths relative to the URDF file work without ROS. The Panda's hand and fingers have no collision shapes either; with them, the tube pressed on the Hand-E and never settled (C.5, point 5). |
 | `envs/urdf/ur5e/meshes/ur5e/{visual,collision}/` | **New.** 14 arm meshes (`.dae` visual, `.stl` collision). | Referenced by the URDF. |
 | `envs/urdf/ur5e/meshes/hande/` | **New.** 6 gripper meshes. | Referenced by the URDF. |
-| `envs/panda_robot.py` | Rewritten for the UR5e (C.2). The class keeps the name `PandaArm` and the same methods and return values. | The env, `main_box.py` and the database generator call `PandaArm` directly; keeping its interface means none of them had to change. |
-| `envs/panda_frite_env_complete.py` | 1) The two `self._ik_dh.forward_K(q_values)` calls (in `go_to_cartesian_bullet` and `go_to_cartesian_ros`) became `self.panda_arm.forward_K(q_values)`. 2) The finger anchors of the tube use the finger link indices looked up by name instead of the Panda's hard-coded 10 and 11. | 1) `IK_DH.forward_K` is the Panda's kinematics and reshapes its input to 7 joints, so it crashes with 6. 2) Link indices depend on the URDF's structure; on another robot 10 and 11 can be any link. |
+| `envs/ur5e_robot.py` (then `panda_robot.py`) | Rewritten for the UR5e (C.2), with the same methods and return values. The class kept the name `PandaArm` until it was renamed `UR5eArm` (Annex E). | The env, `main_box.py` and the database generator call the class directly; keeping its interface meant none of them had to change. |
+| `envs/ur5e_frite_env_complete.py` | 1) The two `self._ik_dh.forward_K(q_values)` calls (in `go_to_cartesian_bullet` and `go_to_cartesian_ros`) became `self.ur5e_arm.forward_K(q_values)`. 2) The finger anchors of the tube use the finger link indices looked up by name instead of the Panda's hard-coded 10 and 11. | 1) `IK_DH.forward_K` is the Panda's kinematics and reshapes its input to 7 joints, so it crashes with 6. 2) Link indices depend on the URDF's structure; on another robot 10 and 11 can be any link. |
 | `envs/urdf/franka_panda/`, `envs/ik_dh.py` | Unchanged, no longer used. | Kept so the Panda can be restored (C.6). |
 
-### C.2 Inside `panda_robot.py`
+### C.2 Inside `ur5e_robot.py`
 
 | Part | Panda (before) | UR5e (now) | Reason |
 |---|---|---|---|
@@ -711,7 +712,7 @@ Every problem met while testing the switch, with its cause, the tests that found
 | Joint limits | Panda values typed in | read from the URDF (±2π, elbow ±π) | One source of truth; no copy to keep in sync. |
 | Inverse kinematics | `IK_DH.incremental_ik` (Panda Craig DH, SymPy), then `q[6] += π/4` | `IK_DH_UR5e.incremental_ik` (`ik_dh_ur5e.py`): same method as the Panda (SymPy DH, 12-value pose, `q += pinv(J)·0.1·ΔA` from the home pose), UR5e DH + URDF fixed transforms, `atol` 1e-4, 100 steps max; no `+π/4` | The first version used PyBullet's `calculateInverseKinematics`. It was not precise for large orientation changes (the ±0.5 rad initial tilt drifted 5–17 cm), so about half of the moves were refused. See `UR5E_CHANGES_LOG.md`, problem 4. |
 | `calculateInverseKinematics` return | `q, numSteps, maxDelta, is_inside_limits` | same 4 values (`numSteps`, `maxDelta` from `incremental_ik`) | Same interface for every caller. |
-| Forward kinematics | `IK_DH.forward_K` (in `ik_dh.py`) | new `PandaArm.forward_K(q)`: UR5e standard DH (d1 = 0.1625, a2 = −0.425, a3 = −0.3922, d4 = 0.1333, d5 = 0.0997, d6 = 0.0996) + 0.1365 m to `ee_link`, + the URDF's π rotation between `base_link` and the DH base, + the robot's world pose; truncated to 1 mm like the original | The env checks every IK solution by computing its FK independently. An analytic model does that without moving the simulated robot. |
+| Forward kinematics | `IK_DH.forward_K` (in `ik_dh.py`) | new `UR5eArm.forward_K(q)`: UR5e standard DH (d1 = 0.1625, a2 = −0.425, a3 = −0.3922, d4 = 0.1333, d5 = 0.0997, d6 = 0.0996) + 0.1365 m to `ee_link`, + the URDF's π rotation between `base_link` and the DH base, + the robot's world pose; truncated to 1 mm like the original | The env checks every IK solution by computing its FK independently. An analytic model does that without moving the simulated robot. |
 | Gripper | `panda_finger_joint1/2`, open 0.04, "close" 0.025 | `hande_left/right_finger_joint`, `GRIPPER_OPEN` = 0.025, `GRIPPER_CLOSE` = 0.0, both fingers driven | PyBullet ignores the URDF's `<mimic>` tag, so the second finger must be commanded too. Open/close values are read from the joint axes and limits (C.5). |
 | Motor gains and forces | 7 × (position gain 0.03, velocity gain 1, force 500) | 6 × the same values | Same behaviour as before; only the size changed. |
 | Start-up check | — | prints `UR5e FK check: DH ee pos=…, bullet ee pos=…, error=…` | Confirms that the DH model matches the URDF (C.4). |
@@ -747,7 +748,7 @@ A "natural" UR5e home pose puts the end effector somewhere else (about [0.49, 0.
 
 ### C.6 Switching back to the Panda
 
-Restore `panda_robot.py` and `panda_frite_env_complete.py` from git (`git checkout -- <file>`). The UR5e URDF folder can stay; nothing loads it then.
+Check out commit `ef6f5c6`, from before the switch (the Panda versions were then `gym_panda_frite/envs/panda_robot.py` and `panda_frite_env_complete.py`). Since the package, files, classes, env IDs and the `"ur5e_parameters"` config key were renamed after the UR5e (Annex E), restoring two single files no longer works: take the whole commit. The UR5e URDF folder can stay; nothing loads it then.
 
 ### C.7 Verification checklist
 
@@ -755,19 +756,19 @@ Run from `DDPG_GPU_MPI/`, in the Python environment that has PyBullet.
 
 **Loading**
 - [ ] The URDF loads on its own without mesh warnings:
-  `python -c "import pybullet as p; p.connect(p.DIRECT); r=p.loadURDF('gym_panda_frite/envs/urdf/ur5e/ur5e_gripper.urdf', useFixedBase=True); print(p.getNumJoints(r))"`
+  `python -c "import pybullet as p; p.connect(p.DIRECT); r=p.loadURDF('gym_ur5e_frite/envs/urdf/ur5e/ur5e_gripper.urdf', useFixedBase=True); print(p.getNumJoints(r))"`
 - [ ] Start a test with `--gui true`. The arm looks like a UR5e with a Hand-E, with no missing or misplaced parts.
 - [ ] The log shows `UR5e arm has N joints` and no `KeyError` on a joint or link name.
 
 **Kinematics**
 - [ ] `UR5e FK check: … error=` is at most a few millimetres. A larger error means the DH model in `forward_K` does not match the URDF; fix it before training, or every action may be rejected.
-- [ ] `*** PANDA Initial pos=` is about `[0.554, 0.0, 0.521]` and the orientation is about `[1, 0, 0, 0]` (or its opposite, `[−1, 0, 0, 0]`, the same rotation).
+- [ ] `*** UR5e Initial pos=` is about `[0.554, 0.0, 0.521]` and the orientation is about `[1, 0, 0, 0]` (or its opposite, `[−1, 0, 0, 0]`, the same rotation).
 - [ ] In the GUI the gripper points straight down at start.
 - [ ] `log_env_rank*.txt` has few or no `IK PRECISION`, `OUT OF LIMITS` or `OUT OF DISTANCE` lines during a short run. Many such lines mean actions are being skipped.
 
 **Scene**
 - [ ] The cube and the tube stand under the gripper, and the tube's top is attached to the gripper.
-- [ ] The tube's top looks right where nodes 6 and 9 attach to the fingers (C.5.2). If it is twisted or pulled sideways, adjust the offsets in `create_anchor_panda()`.
+- [ ] The tube's top looks right where nodes 6 and 9 attach to the fingers (C.5.2). If it is twisted or pulled sideways, adjust the offsets in `create_anchor_ur5e()`.
 - [ ] With `is_graphic_mode`, the blue `pos` box and red `goal` box sit around the gripper, as with the Panda.
 - [ ] The fingers close in the right direction if `close_gripper()` is used (C.5.3).
 
@@ -778,7 +779,7 @@ Run from `DDPG_GPU_MPI/`, in the Python environment that has PyBullet.
 - [ ] Optionally, `generate_db` with the UR5e and compare the reachable targets with the shipped `db.txt`.
 
 **Housekeeping**
-- [ ] `git status` shows only the intended changes: `panda_robot.py`, `panda_frite_env_complete.py`, `urdf/ur5e/`, this guide.
+- [ ] `git status` shows only the intended changes: `ur5e_robot.py`, `ur5e_frite_env_complete.py`, `urdf/ur5e/`, this guide.
 - [ ] Commit once the checks above pass.
 
 ---
@@ -804,8 +805,8 @@ Its paper reports SAC-level or better results with fewer gradient steps per tran
 |---|---|
 | `sbx_utils.py` | `from sbx import CrossQ` instead of `DDPG`. `make_ddpg`, `load_ddpg`, `ddpg_kwargs` become `make_crossq`, `load_crossq`, `crossq_kwargs`. `make_action_noise` (OU noise) is removed. |
 | `main_json.py`, `main_rotation_gripper.py` | Call `make_crossq` / `load_crossq`; the parameter printout says "CrossQ (sbx) PARAMETERS". Nothing else. |
-| `gym_panda_frite/envs/panda_frite_env_complete.py` | The frozen Agent<sub>o</sub> is loaded with `CrossQ.load(env_rotation_gripper/model.zip)`. |
-| Config files | The section keeps its name `"ddpg"`; `batch_size`, `max_memory_size`, `gradient_steps`, `n_envs`, `checkpoint_interval`, `log_interval` and `load` mean the same. One new key, `early_stop` (D.6). `batch_size` is 256 in every training config and `gradient_steps` 32 in every 32-env config (D.3). |
+| `gym_ur5e_frite/envs/ur5e_frite_env_complete.py` | The frozen Agent<sub>o</sub> is loaded with `CrossQ.load(env_rotation_gripper/model.zip)`. |
+| Config files | The section was still called `"ddpg"` then; it is now `"crossq"` (Annex E); `batch_size`, `max_memory_size`, `gradient_steps`, `n_envs`, `checkpoint_interval`, `log_interval` and `load` mean the same. One new key, `early_stop` (D.6). `batch_size` is 256 in every training config and `gradient_steps` 32 in every 32-env config (D.3). |
 
 Unchanged on purpose: `BulletEnvAdapter`, `GoalDoneReplayBuffer` (stored `done` = goal reached, Annex A.4 point 1), `EpisodeLoggerCallback` (same log files, `model_best.zip`, checkpoints), `resolve_n_envs`, `predict`.
 
@@ -854,16 +855,16 @@ The runs and results below used the DDPG-matched hyperparameters, before commit 
 - **First result: CrossQ is below DDPG.** MultiAC6 tests (1000 episodes, same databases and test configs as the DDPG early-stop tests): equal on small at 5 cm (1000), close on small at 3 cm (952 against 964), then lower as the space grows, down to 459 against 644 on large at 3 cm; mean final error 0.25–0.6 cm higher. Full tables and limits: `UR5E_CHANGES_LOG.md`, "Benchmark: sbx DDPG vs sbx CrossQ".
 - Not run yet: the CrossQ Agent<sub>o</sub> (UR5e) tested alone, to tell whether the gap comes from Agent<sub>o</sub> or Agent<sub>p</sub>; **CrossQ with ManeuverNet's hyperparameters (the current settings)**; full-episode CrossQ Agent<sub>p</sub>.
 
-### D.6 Early stop (`ddpg.early_stop`)
+### D.6 Early stop (`crossq.early_stop`)
 
 Before commit `a287fdc`, the adapter ended a training episode at the first success; since then episodes run the full `n_steps`, as in the paper (Annex A.4, point 1). The `sbx-work` early-stop models (benchmark in `UR5E_CHANGES_LOG.md`) were trained before that commit. On `cross-q`, both behaviours are kept behind one config key:
 
-| `ddpg.early_stop` | Training episode ends at | `terminated` | Stored `done` |
+| `crossq.early_stop` | Training episode ends at | `terminated` | Stored `done` |
 |---|---|---|---|
 | `false` or missing | `n_steps` (or an explosion) | never | goal reached at this step |
 | `true` | first success, `n_steps` or an explosion | `True` at the first success | goal reached at this step |
 
-- The code: `BulletEnvAdapter(..., early_stop=...)` sets `terminated = early_stop and done`. `main_json.py` and `main_rotation_gripper.py` pass `config_data["ddpg"].get("early_stop", False)`.
+- The code: `BulletEnvAdapter(..., early_stop=...)` sets `terminated = early_stop and done`. `main_json.py` and `main_rotation_gripper.py` pass `config_data["crossq"].get("early_stop", False)`.
 - The stored `done` is the same in both cases, since `GoalDoneReplayBuffer` stores `info['goal_reached']`. With early stop, the step that reaches the goal is the last of its episode.
 - `EpisodeLoggerCallback` still stops after `n_episodes` rounds, so with early stop the same number of episodes holds far fewer steps, transitions and gradient updates. This is what made the first `reward_max` run take 1 h 08 min instead of about 26 h.
 - **Agent<sub>o</sub>:** the DDPG Agent<sub>o</sub> already succeeded at step 1 in the tests, so most early-stop episodes will last 1 or a few steps: a few thousand transitions instead of 192,000.
@@ -873,3 +874,31 @@ Before commit `a287fdc`, the adapter ended a training episode at the first succe
 ---
 
 *Unverified points: the sbx DDPG internals in B.2 are written from the library's documented design. sbx is not installed in this workspace, so they could not be checked against the source. The meaning of the `real/M_*` folder names is inferred. The UR5e changes in Annex C were not run (PyBullet is not installed in this workspace); the home joint angles were checked only against the DH model, not against the URDF in PyBullet.*
+
+---
+
+# Annex E: names after the robot and the algorithm
+
+Once the UR5e and CrossQ trainings were done, the code was renamed after what it runs: the UR5e (Annex C) and CrossQ (Annex D). Nothing else changed: same behaviour, same config values, and the same weight files.
+
+| Before | Now |
+|---|---|
+| package `gym_panda_frite/` | `gym_ur5e_frite/` |
+| `envs/panda_frite_env_complete.py`, `..._rotation_gripper.py`, `..._wrapper_reward_{max,mean,dtw}.py` | `envs/ur5e_frite_env_*.py` |
+| `envs/panda_robot.py`, class `PandaArm` | `envs/ur5e_robot.py`, class `UR5eArm` |
+| `PandaFriteEnvComplete`, `PandaFriteEnvRotationGripper`, `PandaFriteEnvWrapperReward{Max,Mean,DTW}` | `UR5eFriteEnv...` |
+| env IDs `PandaFriteEnvComplete-v0`, `PandaFriteEnvRotationGripper-v0` (config `"name"`) | `UR5eFriteEnvComplete-v0`, `UR5eFriteEnvRotationGripper-v0` |
+| env attributes `panda_arm`, `panda_id`, `panda_end_eff_idx`; methods `load_panda`, `set_panda_initial_joints_positions`, `create_anchor_panda` | `ur5e_arm`, `ur5e_id`, `ur5e_end_eff_idx`; `load_ur5e`, `set_ur5e_initial_joints_positions`, `create_anchor_ur5e` |
+| config section `"env": {"panda_parameters"}` | `"env": {"ur5e_parameters"}` |
+| config section `"ddpg"` | `"crossq"` |
+| `ddpg_config`, `ddpg_n_envs`, ... in `main_json.py`, `main_rotation_gripper.py`, `sbx_utils.py`; the `ddpg_...` lines of `log_main_json.txt` | `crossq_config`, `crossq_n_envs`, ...; `crossq_...` log lines |
+
+Kept on purpose:
+
+- **The weight folders** `env_panda/` and `env_rotation_gripper/`, so the trained `model.zip` files stay where they are.
+- **The real-robot (ROS) code**: frame `panda_link0` and the Panda joint-state topics name the real setup, which is still the Panda (section 9, point 8).
+- **What is really DDPG**: `ddpg.py` (`DDPGagent`) and the scripts that still use it, `main_box.py` and `main_test_database_json.py` (the latter now reads its settings from the `"crossq"` section, which holds the same keys). The folder `DDPG_GPU_MPI/` keeps its name.
+- **The Panda files** `urdf/franka_panda/` and `ik_dh.py` (C.6).
+- **`check_family_reach.py`** still runs on the Panda code of commit `ef6f5c6`: it imports `gym_ur5e_frite` or, failing that, `gym_panda_frite`, and reads the arm through `arm(env)` / `robot_id(env)`, which take `ur5e_arm` or `panda_arm`.
+
+A config from `sbx-work`, from the paper's code, or from before this rename must have its `"panda_parameters"`, `"ddpg"` and `PandaFriteEnv...` names updated, or it stops with a `KeyError` or an unknown env ID.
