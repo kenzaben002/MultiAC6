@@ -12,15 +12,16 @@ Institut Pascal UMR6602
 melodie.daniel@sigma-clermont.fr
 """
 
+
 from gym import Wrapper
 import numpy as np
 
-class PandaFriteEnvWrapperRewardMax(Wrapper):
+class UR5eFriteEnvWrapperRewardDTW(Wrapper):
 	
 	def __init__(self, env):
 		super().__init__(env)
 		self.env = env
-		print("$$$$$ CONSTRUCTOR PandaFriteEnvWrapperRewardMax $$$$$")
+		print("$$$$$ CONSTRUCTOR UR5eFriteEnvWrapperRewardDTW $$$$$")
 		
 	def get_action_space_low(self):
 		return self.env.get_action_space_low()
@@ -53,20 +54,18 @@ class PandaFriteEnvWrapperRewardMax(Wrapper):
 		obs = self.env.reset_bullet()
 		
 		nb_mesh_to_follow = len(self.env.position_mesh_to_follow)
-		max_d = 0
+		
+		sum_d = 0
 		
 		for i in range(nb_mesh_to_follow):
 			current_pos_mesh = obs[(self.env.pos_of_mesh_in_obs+(i*3)):(self.env.pos_of_mesh_in_obs+(i*3)+3)]
 			goal_pos_id_frite = self.env.goal[i]
-		
 			d =  np.linalg.norm(current_pos_mesh - goal_pos_id_frite, axis=-1)
+			sum_d+=d
+			
+		sum_d = np.float32(sum_d)
 		
-			if (d > max_d):
-				max_d = d
-		
-		max_d = np.float32(max_d)
-		
-		reward = -max_d
+		reward = -sum_d
 		
 		return obs, reward
 		
@@ -77,7 +76,7 @@ class PandaFriteEnvWrapperRewardMax(Wrapper):
 		
 		nb_mesh_to_follow = len(self.env.position_mesh_to_follow)
 		
-		max_d = 0
+		sum_d = 0
 		exploded = False
 		index_exploded = -1
 		value_exploded = 0.0
@@ -91,22 +90,22 @@ class PandaFriteEnvWrapperRewardMax(Wrapper):
 				index_exploded = i
 				value_exploded = d
 				exploded = True
-				break
-				
-			if (d > max_d):
-				max_d = d
-				
-		max_d = np.float32(max_d)
-
+				break	
+			
+			sum_d+=d
+		
+		sum_d = np.float32(sum_d)
+		
 		info = {
-			'is_success': self.env.is_success(max_d),
-			'distance_error' : max_d,
+			'is_success': self.env.is_success(sum_d),
+			'distance_error' : sum_d,
 			'exploded' : exploded,
 			'index_exploded' : index_exploded,
 			'value_exploded' : value_exploded,
+			
 		}
 
-		reward = -max_d
+		reward = -sum_d
 		
 		"""
 		if exploded:
@@ -115,10 +114,10 @@ class PandaFriteEnvWrapperRewardMax(Wrapper):
 			self.env.previous_reward = reward
 		"""
 		
-		if (max_d > self.env.distance_threshold):
+		if (sum_d > self.env.distance_threshold):
 			done = False
 			
-		print("$$$$$ step_bullet PandaFriteEnvWrapperRewardMax $$$$$")
+		print("$$$$$ step_bullet UR5eFriteEnvWrapperRewardDTW $$$$$")
 		print("rank={}, episode={}, step={}, exploded={}, index_exploded={}, value_exploded={}".format(rank,episode,step,exploded,index_exploded,value_exploded))
 		print("obs={}".format(obs))
 		print("reward={}, done={}, info={}".format(reward,done,info))
@@ -129,7 +128,7 @@ class PandaFriteEnvWrapperRewardMax(Wrapper):
 	
 	# ROS
 	
-	def reset_ros(self):
+	def reset_ros():
 		return self.env.reset_ros()
 		
 	def step_ros(self, action, rank=None, episode=None, step=None):
@@ -139,31 +138,29 @@ class PandaFriteEnvWrapperRewardMax(Wrapper):
 		
 		nb_mesh_to_follow = len(self.env.position_mesh_to_follow)
 		
-		max_d = 0
+		sum_d = 0
 		
 		for i in range(nb_mesh_to_follow):
 			current_pos_mesh = obs[(self.env.pos_of_mesh_in_obs+(i*3)):(self.env.pos_of_mesh_in_obs+(i*3)+3)]
 			goal_pos_id_frite = self.env.goal[i]
 			d =  np.linalg.norm(current_pos_mesh - goal_pos_id_frite, axis=-1)
-				
-			if (d > max_d):
-				max_d = d
-				
-		max_d = np.float32(max_d)
-
+			sum_d+=d
+		
+		sum_d = np.float32(sum_d)
+		
 		info = {
-			'is_success': self.env.is_success(max_d),
-			'distance_error' : max_d,
+			'is_success': self.env.is_success(sum_d),
+			'distance_error' : sum_d,
 		}
 
-		reward = -max_d
+		reward = -sum_d
 		
-		if (max_d > self.env.distance_threshold):
+		if (sum_d > self.env.distance_threshold):
 			done = False
 			
-		print("$$$$$ step_ros PandaFriteEnvWrapperRewardMax $$$$$")
+		print("$$$$$ step_ros UR5eFriteEnvWrapperRewardDTW $$$$$")
 		print("obs={}".format(obs))
 		print("reward={}, done={}, info={}".format(reward,done,info))
 		print("$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$")
- 
+
 		return obs, reward, done, info

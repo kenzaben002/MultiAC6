@@ -16,7 +16,7 @@ import os
 
 # JAX GPU memory : must be set BEFORE jax / sbx is imported.
 # By default JAX preallocates 75% of the GPU memory at startup -> disabled here
-# (needed when several training processes share the same GPU, see ddpg "n_envs").
+# (needed when several training processes share the same GPU, see crossq "n_envs").
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 # os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = ".75"  # uncomment to cap JAX to 75% of the GPU instead
 
@@ -34,13 +34,13 @@ import pybullet as p
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 from sbx_utils import BulletEnvAdapter, EpisodeLoggerCallback, make_crossq, load_crossq, save_model, predict, resolve_n_envs, warn_if_buffer_too_small, init_wandb
 
-import gym_panda_frite
+import gym_ur5e_frite
 from database_frite import Database_Frite
 
-from gym_panda_frite.envs.environment import Environment
-from gym_panda_frite.envs.panda_frite_env_wrapper_reward_max import PandaFriteEnvWrapperRewardMax
-from gym_panda_frite.envs.panda_frite_env_wrapper_reward_mean import PandaFriteEnvWrapperRewardMean
-from gym_panda_frite.envs.panda_frite_env_wrapper_reward_dtw import PandaFriteEnvWrapperRewardDTW
+from gym_ur5e_frite.envs.environment import Environment
+from gym_ur5e_frite.envs.ur5e_frite_env_wrapper_reward_max import UR5eFriteEnvWrapperRewardMax
+from gym_ur5e_frite.envs.ur5e_frite_env_wrapper_reward_mean import UR5eFriteEnvWrapperRewardMean
+from gym_ur5e_frite.envs.ur5e_frite_env_wrapper_reward_dtw import UR5eFriteEnvWrapperRewardDTW
 
 from json_decoder import JsonDecoder
 import wandb
@@ -49,13 +49,13 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--mode', default='train', type=str) # mode = 'train' or 'test' or 'test_real' or 'generate_db'
 parser.add_argument('--gui', default=False, type=bool) # use gui to see graphic results
 parser.add_argument('--config_file', default='./configs/default/default.json', type=str)
-parser.add_argument('--n_envs', default=None, type=int) # parallel envs for training, like mpirun -n N (overrides "ddpg": {"n_envs"}, sets gradient_steps = N)
+parser.add_argument('--n_envs', default=None, type=int) # parallel envs for training, like mpirun -n N (overrides "crossq": {"n_envs"}, sets gradient_steps = N)
 
 args = parser.parse_args()
 
 
 def build_env(json_decoder, gui, rank, db=None):
-	"""Create one pybullet simulation + PandaFriteEnvComplete + reward wrapper (one per process : pybullet uses a global client)."""
+	"""Create one pybullet simulation + UR5eFriteEnvComplete + reward wrapper (one per process : pybullet uses a global client)."""
 	env_name = json_decoder.config_data["env"]["name"]
 	env_reward_type = json_decoder.config_data["env"]["reward_parameters"]["reward_index"]
 
@@ -67,11 +67,11 @@ def build_env(json_decoder, gui, rank, db=None):
 
 	# what kind of reward ? ( 0 = Mean, 1 = Max, 2 = DTW)
 	if env_reward_type == 0:
-			env = PandaFriteEnvWrapperRewardMean(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=gui, env_rank=rank))
+			env = UR5eFriteEnvWrapperRewardMean(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=gui, env_rank=rank))
 	elif env_reward_type == 1:
-			env = PandaFriteEnvWrapperRewardMax(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=gui, env_rank=rank))
+			env = UR5eFriteEnvWrapperRewardMax(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=gui, env_rank=rank))
 	elif env_reward_type == 2:
-			env = PandaFriteEnvWrapperRewardDTW(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=gui, env_rank=rank))
+			env = UR5eFriteEnvWrapperRewardDTW(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=gui, env_rank=rank))
 	else:
 			raise RuntimeError("=> NO REWARD TYPE SPECIFIED INTO CONFIG FILE !!!!")
 
@@ -83,7 +83,7 @@ def make_train_env(json_decoder, gui, rank, n_steps):
 	def _init():
 		env = build_env(json_decoder, gui, rank)
 		# old training loop called reset_env_bullet() at every episode
-		return BulletEnvAdapter(env, n_steps=n_steps, reset_env_each_episode=True, rank=rank, gui=gui, early_stop=json_decoder.config_data["ddpg"].get("early_stop", False))
+		return BulletEnvAdapter(env, n_steps=n_steps, reset_env_each_episode=True, rank=rank, gui=gui, early_stop=json_decoder.config_data["crossq"].get("early_stop", False))
 	return _init
 
 
@@ -108,19 +108,19 @@ def main():
 	print("env_random_seed = {}".format(env_random_seed))
 	print("env_time_set_action = {}".format(env_time_set_action))
 	
-	ddpg_config = json_decoder.config_data["ddpg"]
-	ddpg_max_memory_size = ddpg_config["max_memory_size"]
-	ddpg_batch_size = ddpg_config["batch_size"]
-	ddpg_log_interval = ddpg_config["log_interval"]
+	crossq_config = json_decoder.config_data["crossq"]
+	crossq_max_memory_size = crossq_config["max_memory_size"]
+	crossq_batch_size = crossq_config["batch_size"]
+	crossq_log_interval = crossq_config["log_interval"]
 	# number of simulations trained in parallel (replaces the MPI ranks) : --n_envs, else config, else 1
-	ddpg_n_envs = resolve_n_envs(ddpg_config, args.n_envs, gui=args.gui)
+	crossq_n_envs = resolve_n_envs(crossq_config, args.n_envs, gui=args.gui)
 
 	print("** CrossQ (sbx) PARAMETERS **")
-	print("ddpg_batch_size = {}".format(ddpg_batch_size))
-	print("ddpg_max_memory_size = {}".format(ddpg_max_memory_size))
-	print("ddpg_log_interval = {}".format(ddpg_log_interval))
-	print("ddpg_n_envs = {}".format(ddpg_n_envs))
-	print("ddpg_gradient_steps = {}".format(ddpg_config.get("gradient_steps", 1)))
+	print("crossq_batch_size = {}".format(crossq_batch_size))
+	print("crossq_max_memory_size = {}".format(crossq_max_memory_size))
+	print("crossq_log_interval = {}".format(crossq_log_interval))
+	print("crossq_n_envs = {}".format(crossq_n_envs))
+	print("crossq_gradient_steps = {}".format(crossq_config.get("gradient_steps", 1)))
 
 	log_name = json_decoder.config_data["log"]["name"]
 	database_name = json_decoder.config_data["database"]["name"]
@@ -283,43 +283,43 @@ def main():
 
 		n_episodes = json_decoder.config_data["env_train"]["n_episodes"]
 		n_steps = json_decoder.config_data["env_train"]["n_steps"]
-		ddpg_load = ddpg_config["load"]
+		crossq_load = crossq_config["load"]
 
 		print("** ENV MODE TRAIN OPTIONS **")
 		print("n_episodes = {}".format(n_episodes))
 		print("n_steps = {}".format(n_steps))
-		print("ddpg_load = {}".format(ddpg_load))
+		print("crossq_load = {}".format(crossq_load))
 
 		file_log.write("** ENV MODE TRAIN OPTIONS **\n")
 		file_log.write("config_file = {}\n".format(args.config_file))
 		file_log.write("n_episodes = {}\n".format(n_episodes))
 		file_log.write("n_steps = {}\n".format(n_steps))
-		file_log.write("ddpg_load = {}\n".format(ddpg_load))
-		file_log.write("ddpg_n_envs = {}\n".format(ddpg_n_envs))
-		file_log.write("ddpg_gradient_steps = {}\n".format(ddpg_config.get("gradient_steps", 1)))
+		file_log.write("crossq_load = {}\n".format(crossq_load))
+		file_log.write("crossq_n_envs = {}\n".format(crossq_n_envs))
+		file_log.write("crossq_gradient_steps = {}\n".format(crossq_config.get("gradient_steps", 1)))
 		file_log.flush()
-		warn_if_buffer_too_small(ddpg_config, n_episodes, n_steps, ddpg_n_envs)
+		warn_if_buffer_too_small(crossq_config, n_episodes, n_steps, crossq_n_envs)
 
 		# One pybullet simulation per env. pybullet uses a global client per process,
 		# so with several envs each one must run in its own process (SubprocVecEnv).
-		env_fns = [make_train_env(json_decoder, args.gui, env_rank, n_steps) for env_rank in range(ddpg_n_envs)]
-		if ddpg_n_envs == 1:
+		env_fns = [make_train_env(json_decoder, args.gui, env_rank, n_steps) for env_rank in range(crossq_n_envs)]
+		if crossq_n_envs == 1:
 			vec_env = DummyVecEnv(env_fns)
 		else:
 			vec_env = SubprocVecEnv(env_fns, start_method="spawn")
 
-		if ddpg_load:
-			model = load_crossq(model_path, vec_env=vec_env, ddpg_config=ddpg_config, n_envs=ddpg_n_envs)
+		if crossq_load:
+			model = load_crossq(model_path, vec_env=vec_env, crossq_config=crossq_config, n_envs=crossq_n_envs)
 		else:
-			model = make_crossq(vec_env, ddpg_config, ddpg_n_envs, seed=env_random_seed)
+			model = make_crossq(vec_env, crossq_config, crossq_n_envs, seed=env_random_seed)
 
 		# writes mean/min/max_rewards.txt, saves every log_interval episodes, stops after n_episodes
-		callback = EpisodeLoggerCallback(n_envs=ddpg_n_envs, n_episodes=n_episodes, log_interval=ddpg_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log, checkpoint_interval=ddpg_config.get("checkpoint_interval", 0))
+		callback = EpisodeLoggerCallback(n_envs=crossq_n_envs, n_episodes=n_episodes, log_interval=crossq_log_interval, save_path=model_path, log_dir=json_decoder.config_dir_name, file_log=file_log, checkpoint_interval=crossq_config.get("checkpoint_interval", 0))
 
-		init_wandb(args.config_file, json_decoder.config_data, ddpg_n_envs)
+		init_wandb(args.config_file, json_decoder.config_data, crossq_n_envs)
 
 		# upper bound : the callback stops training after n_episodes (x n_envs) episodes
-		model.learn(total_timesteps=n_episodes * n_steps * ddpg_n_envs, callback=callback, reset_num_timesteps=not ddpg_load)
+		model.learn(total_timesteps=n_episodes * n_steps * crossq_n_envs, callback=callback, reset_num_timesteps=not crossq_load)
 
 		save_model(model, model_path)
 		vec_env.close()

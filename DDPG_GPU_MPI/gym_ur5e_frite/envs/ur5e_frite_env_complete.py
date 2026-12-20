@@ -27,10 +27,10 @@ import threading
 from datetime import datetime
 import time
 
-from gym_panda_frite.envs.debug_gui import Debug_Gui
-from gym_panda_frite.envs.panda_robot import PandaArm, HOME_ARM_Q
+from gym_ur5e_frite.envs.debug_gui import Debug_Gui
+from gym_ur5e_frite.envs.ur5e_robot import UR5eArm, HOME_ARM_Q
 # UR5e version of the Panda IK_DH (same method: symbolic DH + incremental_ik)
-from gym_panda_frite.envs.ik_dh_ur5e import IK_DH_UR5e
+from gym_ur5e_frite.envs.ik_dh_ur5e import IK_DH_UR5e
 
 # JAX GPU memory : disable the default 75% preallocation (only effective if jax is not yet initialized)
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
@@ -54,15 +54,15 @@ from visualization_msgs.msg import MarkerArray, Marker
 # ===========================
 
 
-class PandaFriteEnvComplete(gym.Env):
+class UR5eFriteEnvComplete(gym.Env):
 	
 	def __init__(self, database = None, json_decoder = None, env_pybullet = None, gui = None, env_rank=None):
 		
 		if json_decoder==None:
-			raise RuntimeError("=> PandaFriteEnvComplete class need a JSON Decoder, to get some parameters !!!")
+			raise RuntimeError("=> UR5eFriteEnvComplete class need a JSON Decoder, to get some parameters !!!")
 			return
 	
-		print("****** PandaFriteEnvComplete !!!! ************")
+		print("****** UR5eFriteEnvComplete !!!! ************")
 		
 		# init public class properties
 		self.rank = env_rank
@@ -83,8 +83,8 @@ class PandaFriteEnvComplete(gym.Env):
 		self.NU = self.json_decoder.config_data["env"]["frite_parameters"]["NU"]
 		self.env_file_log.write("env_random_see = {}, do_reset_env = {}, E = {}, NU = {}\n".format(self.env_random_seed, self.do_reset_env, self.E, self.NU))
 		
-		self.dt_factor = self.json_decoder.config_data["env"]["panda_parameters"]["dt_factor"]
-		self.joint_motor_control_force = self.json_decoder.config_data["env"]["panda_parameters"]["joint_motor_control_force"]
+		self.dt_factor = self.json_decoder.config_data["env"]["ur5e_parameters"]["dt_factor"]
+		self.joint_motor_control_force = self.json_decoder.config_data["env"]["ur5e_parameters"]["joint_motor_control_force"]
 		self.time_set_action = self.json_decoder.config_data["env"]["time_set_action"]
 		self.distance_threshold = self.json_decoder.config_data["env"]["reward_parameters"]["distance_threshold"]
 		self.env_file_log.write("dt_factor = {}, joint_motor_control_force = {}, time_set_action = {}, distance_threshold={}\n".format(self.dt_factor, self.joint_motor_control_force, self.time_set_action,self.distance_threshold))
@@ -245,11 +245,11 @@ class PandaFriteEnvComplete(gym.Env):
 		# load plane
 		self.load_plane()
 
-		#load panda
-		self.load_panda()
+		#load the UR5e
+		self.load_ur5e()
 		
-		# set panda joints to initial positions
-		self.set_panda_initial_joints_positions()
+		# set UR5e joints to initial positions
+		self.set_ur5e_initial_joints_positions()
 		
 		#self.draw_gripper_position()
 		
@@ -264,7 +264,7 @@ class PandaFriteEnvComplete(gym.Env):
 			self.load_frite()
 			
 			# anchor frite to gripper
-			self.create_anchor_panda()
+			self.create_anchor_ur5e()
 			
 			# close gripper
 			#self.close_gripper()
@@ -291,7 +291,7 @@ class PandaFriteEnvComplete(gym.Env):
 			if self.is_gripper_orien_from_db() == True or self.is_gripper_orien_from_agent() == True:
 				# clip current gripper pos to pos_space (in case the gripper is out of current pose_space)
 				# go to that clipped position
-				current_gripper_pos, current_gripper_orien = self.panda_arm.ee_pose(to_euler=False)
+				current_gripper_pos, current_gripper_orien = self.ur5e_arm.ee_pose(to_euler=False)
 				if self.is_inside_pos_space(current_gripper_pos) == False:
 					print("Clip current gripper pos to current pos space !")
 					self.env_file_log.write("rank: {}, CLIP current gripper pos [{:.5f}, {:.5f}, {:.5f}] to pos space low={}, high={} !\n".format(self.rank,current_gripper_pos[0],current_gripper_pos[1],current_gripper_pos[2], self.array_low_pos_space, self.array_high_pos_space))
@@ -313,7 +313,7 @@ class PandaFriteEnvComplete(gym.Env):
 		return self.get_obs_bullet()
 	
 	def render(self):
-		print("PandaFriteEnvComplete -> render !")
+		print("UR5eFriteEnvComplete -> render !")
 	
 	
 	def seed(self, seed=None):
@@ -370,7 +370,7 @@ class PandaFriteEnvComplete(gym.Env):
 		return obs, reward, done, info
 	
 	def go_to_position_bullet(self, a_position):
-		_, cur_orien = self.panda_arm.ee_pose(to_euler=False)
+		_, cur_orien = self.ur5e_arm.ee_pose(to_euler=False)
 		new_pos = a_position
 		
 		self.go_to_cartesian_bullet(new_pos, cur_orien)
@@ -401,9 +401,9 @@ class PandaFriteEnvComplete(gym.Env):
 	
 	def go_to_cartesian_bullet(self, pos, orien):
 		pos_truncated = self.truncate_array(pos,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(pos_truncated, orien)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(pos_truncated, orien)
 
-		pos_fk = self.panda_arm.forward_K(q_values)
+		pos_fk = self.ur5e_arm.forward_K(q_values)
 		is_inside_box = self.is_inside_pos_space(pos_fk)
 		d =  np.linalg.norm(pos_truncated - pos_fk, axis=-1)
 		
@@ -417,7 +417,7 @@ class PandaFriteEnvComplete(gym.Env):
 					self.env_file_log.write("rank: {}, OUT OF DISTANCE: d={}\n".format(self.rank, d))
 					self.env_file_log.flush()
 				else:
-					self.panda_arm.execute_qvalues(q_values)
+					self.ur5e_arm.execute_qvalues(q_values)
 			else:
 				self.env_file_log.write("rank: {}, OUT OF BOX !\n".format(self.rank))
 				self.env_file_log.flush()
@@ -428,7 +428,7 @@ class PandaFriteEnvComplete(gym.Env):
 	def set_action_bullet(self, action, rank=None, episode=None, step=None):
 		assert action.shape == (self.nb_action_values,), 'action shape error'
 		
-		cur_pos, cur_orien = self.panda_arm.ee_pose(to_euler=False)
+		cur_pos, cur_orien = self.ur5e_arm.ee_pose(to_euler=False)
 		cur_orien_euler = p.getEulerFromQuaternion(cur_orien)
 		
 		new_pos = cur_pos + np.array(action[:3]) * self.max_vel * self.dt
@@ -450,7 +450,7 @@ class PandaFriteEnvComplete(gym.Env):
 		print("*** cartesian pos reached : rank={}, episode={}, step={} wait time elapsed={}".format(rank, episode, step, time_elapsed))
 	
 	def get_obs_bullet(self):
-		gripper_link_pos, gripper_link_orien, gripper_link_orien_euler, gripper_link_vel, gripper_link_vel_orien = self.panda_arm.ee_pose_with_velocity()
+		gripper_link_pos, gripper_link_orien, gripper_link_orien_euler, gripper_link_vel, gripper_link_vel_orien = self.ur5e_arm.ee_pose_with_velocity()
 		
 		self.compute_mesh_pos_to_follow(draw_normal=False)
 		mesh_to_follow_pos = np.array(self.position_mesh_to_follow).flatten()
@@ -488,9 +488,9 @@ class PandaFriteEnvComplete(gym.Env):
 	
 	def read_gripper_orientation(self):
 		# Gripper orientation
-		orientation_gripper_index = self.json_decoder.config_data["env"]["panda_parameters"]["orientation_gripper"]["index"]
-		orientation_gripper_name = self.json_decoder.config_data["env"]["panda_parameters"]["orientation_gripper"]["orientation_gripper_array"][orientation_gripper_index]["name"]
-		self.type_orientation_gripper = self.json_decoder.config_data["env"]["panda_parameters"]["orientation_gripper"]["orientation_gripper_array"][orientation_gripper_index]["value"]
+		orientation_gripper_index = self.json_decoder.config_data["env"]["ur5e_parameters"]["orientation_gripper"]["index"]
+		orientation_gripper_name = self.json_decoder.config_data["env"]["ur5e_parameters"]["orientation_gripper"]["orientation_gripper_array"][orientation_gripper_index]["name"]
+		self.type_orientation_gripper = self.json_decoder.config_data["env"]["ur5e_parameters"]["orientation_gripper"]["orientation_gripper_array"][orientation_gripper_index]["value"]
 		print("** Gripper Orientation *******************")
 		print("index = {}, name = {}, type = {}".format(orientation_gripper_index, orientation_gripper_name, self.type_orientation_gripper))
 		print("*********************************")
@@ -643,7 +643,7 @@ class PandaFriteEnvComplete(gym.Env):
 		self.debug_gui.draw_text("corner_p1", a_text = "p1", a_pos = p1, a_size = 1.5, a_color = [1, 0, 0])
 	
 		p1_truncated = self.truncate_array(p1,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(p1_truncated, self.initial_orien_gripper)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(p1_truncated, self.initial_orien_gripper)
 		
 		if (is_inside_limits):
 			print("p1 into limits !")
@@ -656,7 +656,7 @@ class PandaFriteEnvComplete(gym.Env):
 		self.debug_gui.draw_text("corner_p2", a_text = "p2", a_pos = p2, a_size = 1.5, a_color = [1, 0, 0])
 
 		p2_truncated = self.truncate_array(p2,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(p2_truncated, self.initial_orien_gripper)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(p2_truncated, self.initial_orien_gripper)
 		
 		if (is_inside_limits):
 			print("p2 into limits !")
@@ -670,7 +670,7 @@ class PandaFriteEnvComplete(gym.Env):
 		self.debug_gui.draw_text("corner_p3", a_text = "p3", a_pos = p3, a_size = 1.5, a_color = [1, 0, 0])
 
 		p3_truncated = self.truncate_array(p3,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(p3_truncated, self.initial_orien_gripper)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(p3_truncated, self.initial_orien_gripper)
 		
 		if (is_inside_limits):
 			print("p3 into limits !")
@@ -684,7 +684,7 @@ class PandaFriteEnvComplete(gym.Env):
 		self.debug_gui.draw_text("corner_p4", a_text = "p4", a_pos = p4, a_size = 1.5, a_color = [1, 0, 0])
 
 		p4_truncated = self.truncate_array(p4,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(p4_truncated, self.initial_orien_gripper)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(p4_truncated, self.initial_orien_gripper)
 		
 		if (is_inside_limits):
 			print("p4 into limits !")
@@ -697,7 +697,7 @@ class PandaFriteEnvComplete(gym.Env):
 		self.debug_gui.draw_text("corner_p5", a_text = "p5", a_pos = p5, a_size = 1.5, a_color = [1, 0, 0])
 
 		p5_truncated = self.truncate_array(p5,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(p5_truncated, self.initial_orien_gripper)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(p5_truncated, self.initial_orien_gripper)
 		
 		if (is_inside_limits):
 			print("p5 into limits !")
@@ -710,7 +710,7 @@ class PandaFriteEnvComplete(gym.Env):
 		self.debug_gui.draw_text("corner_p6", a_text = "p6", a_pos = p6, a_size = 1.5, a_color = [1, 0, 0])
 
 		p6_truncated = self.truncate_array(p6,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(p6_truncated, self.initial_orien_gripper)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(p6_truncated, self.initial_orien_gripper)
 		
 		if (is_inside_limits):
 			print("p6 into limits !")
@@ -723,7 +723,7 @@ class PandaFriteEnvComplete(gym.Env):
 		self.debug_gui.draw_text("corner_p7", a_text = "p7", a_pos = p7, a_size = 1.5, a_color = [1, 0, 0])
 
 		p7_truncated = self.truncate_array(p7,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(p7_truncated, self.initial_orien_gripper)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(p7_truncated, self.initial_orien_gripper)
 		
 		if (is_inside_limits):
 			print("p7 into limits !")
@@ -737,7 +737,7 @@ class PandaFriteEnvComplete(gym.Env):
 		self.debug_gui.draw_text("corner_p8", a_text = "p8", a_pos = p8, a_size = 1.5, a_color = [1, 0, 0])
 
 		p8_truncated = self.truncate_array(p8,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(p8_truncated, self.initial_orien_gripper)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(p8_truncated, self.initial_orien_gripper)
 		
 		if (is_inside_limits):
 			print("p8 into limits !")
@@ -1029,21 +1029,21 @@ class PandaFriteEnvComplete(gym.Env):
 		self.plane_id = p.loadURDF("urdf/plane.urdf", basePosition=[0,0,self.plane_height], useFixedBase=True)
 		
 	def load_cube(self):
-		gripper_pos, _ = self.panda_arm.ee_pose(to_euler=False)
+		gripper_pos, _ = self.ur5e_arm.ee_pose(to_euler=False)
 		self.cube_height = 0.365
 		cube_z_position = self.plane_height + (self.cube_height / 2.0)
 		# load cube
 		self.cube_startPos = [gripper_pos[0], gripper_pos[1], cube_z_position]
 		self.cube_id = p.loadURDF("urdf/my_cube.urdf", self.cube_startPos, useFixedBase=True)
 	
-	def load_panda(self):
-		# Create a panda arm robot
-		self.panda_arm = PandaArm(a_debug_gui=self.debug_gui, a_ik_dh=self._ik_dh)
-		self.panda_id = self.panda_arm._id
-		self.panda_end_eff_idx = self.panda_arm._end_eff_idx
+	def load_ur5e(self):
+		# Create the UR5e arm
+		self.ur5e_arm = UR5eArm(a_debug_gui=self.debug_gui, a_ik_dh=self._ik_dh)
+		self.ur5e_id = self.ur5e_arm._id
+		self.ur5e_end_eff_idx = self.ur5e_arm._end_eff_idx
 		
 	def load_frite(self):
-		gripper_pos, _ = self.panda_arm.ee_pose(to_euler=False)
+		gripper_pos, _ = self.ur5e_arm.ee_pose(to_euler=False)
 		self.frite_startOrientation = p.getQuaternionFromEuler([0,0,math.pi/4])
 
 		frite_z_position = self.plane_height + self.cube_height
@@ -1123,7 +1123,7 @@ class PandaFriteEnvComplete(gym.Env):
 		self.debug_gui.draw_line(name="normal_"+str(index),a_pos_from = self.mean_position_to_follow[index], a_pos_to = a_normal_pt, a_color = [1, 1, 0])
 
 	def draw_gripper_position(self):
-		self.panda_arm.draw_cross_ee()
+		self.ur5e_arm.draw_cross_ee()
 		
 	def draw_env_box(self):
 		if self.is_graphic_mode == True:
@@ -1268,22 +1268,22 @@ class PandaFriteEnvComplete(gym.Env):
 	# *****************************************************************************************************************
 	
 		
-	# PANDA ************************************************************************************************************
+	# UR5e *************************************************************************************************************
 	
 	def get_gripper_position(self):
-		pos_ee, _ = self.panda_arm.ee_pose(to_euler=False)
+		pos_ee, _ = self.ur5e_arm.ee_pose(to_euler=False)
 		return pos_ee
 
 	def go_to_gripper_orientation_bullet(self):
 		self.compute_mesh_pos_to_follow(draw_normal=False)
-		pos_ee, _ = self.panda_arm.ee_pose(to_euler=False)
-		q_values, _, _, is_inside_limits = self.panda_arm.calculateInverseKinematics(pos_ee, self.initial_orien_gripper, self.gripper_orientation_to_add)
+		pos_ee, _ = self.ur5e_arm.ee_pose(to_euler=False)
+		q_values, _, _, is_inside_limits = self.ur5e_arm.calculateInverseKinematics(pos_ee, self.initial_orien_gripper, self.gripper_orientation_to_add)
 
 		# Safety check, same rule as go_to_cartesian_bullet: the tilt keeps the gripper in place,
 		# so the IK solution must leave it within 1 cm of its current position and inside the joint limits.
 		# An out-of-reach tilt makes the IK drift away (up to 50 cm with the UR5e), and executing it would
 		# swing the arm and the tube to a wrong pose. See UR5E_CHANGES_LOG.md, problems 5 and 8.
-		pos_fk = self.panda_arm.forward_K(q_values)
+		pos_fk = self.ur5e_arm.forward_K(q_values)
 		d = np.linalg.norm(pos_ee - pos_fk, axis=-1)
 		if (not is_inside_limits) or d > 0.01:
 			msg = "rank: {}, TILT REFUSED: orientation to add={}, gripper drift d={:.4f} m, inside limits={}".format(self.rank, self.gripper_orientation_to_add, d, is_inside_limits)
@@ -1292,19 +1292,19 @@ class PandaFriteEnvComplete(gym.Env):
 			self.env_file_log.flush()
 			return False
 
-		self.panda_arm.execute_qvalues(q_values)
+		self.ur5e_arm.execute_qvalues(q_values)
 		max_distance, time_elapsed = self.wait_until_frite_deform_ended()
 		return True
 
-	def set_panda_initial_joints_positions(self, init_gripper = True):
-		self.panda_arm.set_initial_joints_positions(init_gripper)
-		gripper_pos, gripper_orien = self.panda_arm.ee_pose(to_euler=False)
-		print("*** PANDA Initial pos={}, orien={}".format(gripper_pos,gripper_orien))
+	def set_ur5e_initial_joints_positions(self, init_gripper = True):
+		self.ur5e_arm.set_initial_joints_positions(init_gripper)
+		gripper_pos, gripper_orien = self.ur5e_arm.ee_pose(to_euler=False)
+		print("*** UR5e Initial pos={}, orien={}".format(gripper_pos,gripper_orien))
 
 	def close_gripper(self):
-		self.panda_arm.close_gripper()
+		self.ur5e_arm.close_gripper()
 								
-	def create_anchor_panda(self):
+	def create_anchor_ur5e(self):
 		
 		# mesh id = 0 -> down
 		# -1, -1 -> means anchor to the cube
@@ -1317,19 +1317,19 @@ class PandaFriteEnvComplete(gym.Env):
 		#p.createSoftBodyAnchor(self.frite_id, 0, -1 , -1)
 		
 		# mesh id = 1 -> up
-		p.createSoftBodyAnchor(self.frite_id, 1, self.panda_id , self.panda_end_eff_idx, [0,0,0])
+		p.createSoftBodyAnchor(self.frite_id, 1, self.ur5e_id , self.ur5e_end_eff_idx, [0,0,0])
 		
 		# panda finger joint 1 = 10
 		# panda finger joint 2 = 11
-		"""pos_10 = p.getLinkState(self.panda_id, 10)[0]
+		"""pos_10 = p.getLinkState(self.ur5e_id, 10)[0]
 		new_pos_10  = [pos_10[0]+0.025, pos_10[1]-0.01, pos_10[2]-0.02]
-		pos_11 = p.getLinkState(self.panda_id, 11)[0]
+		pos_11 = p.getLinkState(self.ur5e_id, 11)[0]
 		new_pos_11  = [pos_11[0]+0.025, pos_11[1]+0.01, pos_11[2]-0.02]"""
 		# UR5e: finger link indices looked up by name (Panda used hard-coded 10 and 11).
 		# The offsets below were tuned for the Panda finger frames; re-check them visually with the Hand-E.
-		left_finger_idx, right_finger_idx = self.panda_arm._finger_joint_ids
-		p.createSoftBodyAnchor(self.frite_id, 6, self.panda_id , left_finger_idx, [0.025,-0.01,-0.02])
-		p.createSoftBodyAnchor(self.frite_id, 9, self.panda_id , right_finger_idx, [0.025,0.01,-0.02])
+		left_finger_idx, right_finger_idx = self.ur5e_arm._finger_joint_ids
+		p.createSoftBodyAnchor(self.frite_id, 6, self.ur5e_id , left_finger_idx, [0.025,-0.01,-0.02])
+		p.createSoftBodyAnchor(self.frite_id, 9, self.ur5e_id , right_finger_idx, [0.025,0.01,-0.02])
 	
 	
 	# ********************************************************************************************************************
@@ -1613,22 +1613,22 @@ class PandaFriteEnvComplete(gym.Env):
 		return precision,time_elapsed
 	
 	def go_to_home_position_ros(self):
-		q_values, _, _, is_inside_limits = self.panda_arm.calculateInverseKinematics(self.initial_pos_gripper, self.initial_orien_gripper, None)
+		q_values, _, _, is_inside_limits = self.ur5e_arm.calculateInverseKinematics(self.initial_pos_gripper, self.initial_orien_gripper, None)
 		if is_inside_limits:
 			self.publish_joint_position(q_values)
 			self.wait_until_q_values_reached_ros(q_values)
 		else:
-			print("### OUT OF PANDA LIMITS : pos={}, orien={}".format(pos_ee, self.initial_orien_gripper))
+			print("### OUT OF UR5e LIMITS : pos={}, orien={}".format(pos_ee, self.initial_orien_gripper))
 			
 		
 	def go_to_gripper_orientation_ros(self):
 		pos_ee = self.initial_pos_gripper
-		q_values, _, _, is_inside_limits = self.panda_arm.calculateInverseKinematics(pos_ee, self.initial_orien_gripper, self.gripper_orientation_to_add)
+		q_values, _, _, is_inside_limits = self.ur5e_arm.calculateInverseKinematics(pos_ee, self.initial_orien_gripper, self.gripper_orientation_to_add)
 		if is_inside_limits:
 			self.publish_joint_position(q_values)
 			self.wait_until_q_values_reached_ros(q_values)
 		else:
-			print("### OUT OF PANDA LIMITS : pos={}, orien={}, orien_to_add={}".format(pos_ee, self.initial_orien_gripper, self.gripper_orientation_to_add))
+			print("### OUT OF UR5e LIMITS : pos={}, orien={}, orien_to_add={}".format(pos_ee, self.initial_orien_gripper, self.gripper_orientation_to_add))
 			self.env_file_log.write("rank: {}, OUT OF POS BOX: pos={}, orien={}, orien_to_add={}, q_values={}\n".format(self.rank,pos_ee,self.initial_orien_gripper, self.gripper_orientation_to_add,q_values))
 			self.env_file_log.flush()
 		
@@ -1645,9 +1645,9 @@ class PandaFriteEnvComplete(gym.Env):
 
 	def go_to_cartesian_ros(self, pos, orien, euler_angle_to_add):
 		pos_truncated = self.truncate_array(pos,3)
-		q_values, _, _, is_inside_limits =  self.panda_arm.calculateInverseKinematics(pos_truncated, orien, euler_angle_to_add)
+		q_values, _, _, is_inside_limits =  self.ur5e_arm.calculateInverseKinematics(pos_truncated, orien, euler_angle_to_add)
 
-		pos_fk = self.panda_arm.forward_K(q_values)
+		pos_fk = self.ur5e_arm.forward_K(q_values)
 		is_inside_box = self.is_inside_pos_space(pos_fk)
 		d =  np.linalg.norm(pos_truncated - pos_fk, axis=-1)
 		
@@ -1814,11 +1814,11 @@ class PandaFriteEnvComplete(gym.Env):
 		self.mutex_array_mocap_in_arm_frame = threading.Lock()
 		self.mutex_joint_states = threading.Lock()
 		
-		#load panda, needed for IK
-		self.load_panda()
+		#load the UR5e, needed for IK
+		self.load_ur5e()
 
-		# set panda joints to initial positions
-		self.set_panda_initial_joints_positions()
+		# set UR5e joints to initial positions
+		self.set_ur5e_initial_joints_positions()
 
 		# Numpy array that content the Poses and orientation of each rigid body defined with the mocap
 		# [[mesh0 geometry_msgs/Pose ], [mesh1 geometry_msgs/Pose] ..., [mesh n geometry_msgs/Pose]]

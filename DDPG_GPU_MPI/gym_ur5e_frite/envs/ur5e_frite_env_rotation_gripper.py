@@ -7,15 +7,15 @@ import numpy as np
 import math
 from numpy import linalg as LA
 
-class PandaFriteEnvRotationGripper(gym.Env):
+class UR5eFriteEnvRotationGripper(gym.Env):
 	
 	def __init__(self, database = None, json_decoder = None, env_rank=None):
 		
 		if json_decoder==None:
-			raise RuntimeError("=> PandaFriteEnvComplete class need a JSON Decoder, to get some parameters !!!")
+			raise RuntimeError("=> UR5eFriteEnvComplete class need a JSON Decoder, to get some parameters !!!")
 			return
 	
-		print("****** PandaFriteEnvRotationVelocity !!!! ************")
+		print("****** UR5eFriteEnvRotationVelocity !!!! ************")
 		
 		# init public class properties
 		self.rank = env_rank
@@ -46,7 +46,7 @@ class PandaFriteEnvRotationGripper(gym.Env):
 		
 		# pybullet gripper rotation properties
 		self.factor_dt_factor = 1.0
-		self.dt_factor = self.json_decoder.config_data["env"]["panda_parameters"]["dt_factor"]
+		self.dt_factor = self.json_decoder.config_data["env"]["ur5e_parameters"]["dt_factor"]
 		self.dt = self.dt_factor*self.factor_dt_factor
 		self.max_vel = 1
 		
@@ -165,7 +165,7 @@ class PandaFriteEnvRotationGripper(gym.Env):
 		return obs, reward, done, info
 
 	def render(self):
-		print("PandaFriteEnvRotationGripper -> render !")
+		print("UR5eFriteEnvRotationGripper -> render !")
 		
 	def seed(self, seed=None):
 		seed_seq = np.random.SeedSequence(seed)

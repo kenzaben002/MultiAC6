@@ -72,9 +72,13 @@ import gym
 import numpy as np
 import pybullet as p
 
-import gym_panda_frite
+try:
+	import gym_ur5e_frite
+	from gym_ur5e_frite.envs.environment import Environment
+except ImportError:   # Panda code (commit ef6f5c6, before the rename to gym_ur5e_frite)
+	import gym_panda_frite
+	from gym_panda_frite.envs.environment import Environment
 from database_frite import Database_Frite
-from gym_panda_frite.envs.environment import Environment
 from json_decoder import JsonDecoder
 
 parser = argparse.ArgumentParser()
@@ -143,23 +147,32 @@ def apply_family(env, fam):
 	return tilt_ok, time.time() - t0
 
 
+def arm(env):
+	# ur5e_arm since the rename after the robot; panda_arm in the Panda code (commit ef6f5c6) and before the rename
+	return env.ur5e_arm if hasattr(env, 'ur5e_arm') else env.panda_arm
+
+
+def robot_id(env):
+	return env.ur5e_id if hasattr(env, 'ur5e_id') else env.panda_id
+
+
 def forward_K(env, q):
-	# UR5e: PandaArm.forward_K; Panda code (commit ef6f5c6, before the UR5e switch): the env's IK_DH
-	if hasattr(env.panda_arm, 'forward_K'):
-		return env.panda_arm.forward_K(q)
+	# UR5e: UR5eArm.forward_K; Panda code (commit ef6f5c6, before the UR5e switch): the env's IK_DH
+	if hasattr(arm(env), 'forward_K'):
+		return arm(env).forward_K(q)
 	return env._ik_dh.forward_K(q)
 
 
 def move_step(env, target):
 	"""One training-sized move toward target, as set_action_bullet does (3D action, orientation kept)."""
-	cur_pos, cur_orien = env.panda_arm.ee_pose(to_euler=False)
+	cur_pos, cur_orien = arm(env).ee_pose(to_euler=False)
 	step = env.max_vel * env.dt
 	action = np.clip((target - cur_pos) / step, -1.0, 1.0)
 	new_pos = np.clip(cur_pos + action * step, env.pos_space.low, env.pos_space.high)
 
 	# same checks as go_to_cartesian_bullet, to know whether it will move
 	pos_t = env.truncate_array(new_pos, 3)
-	q, _, _, inside_limits = env.panda_arm.calculateInverseKinematics(pos_t, cur_orien)
+	q, _, _, inside_limits = arm(env).calculateInverseKinematics(pos_t, cur_orien)
 	pos_fk = forward_K(env, q)
 	ik_err = float(np.linalg.norm(pos_t - pos_fk))
 	if not inside_limits:
@@ -187,23 +200,23 @@ def run_point(env, fam, k, target, setup=None):
 		tilt_ok = env.go_to_gripper_orientation_bullet() is not False
 	else:
 		tilt_ok, _ = apply_family(env, fam)
-	_, q0 = env.panda_arm.ee_pose(to_euler=False)
+	_, q0 = arm(env).ee_pose(to_euler=False)
 
 	statuses, ik_errs, waits, drift = [], [], [], 0.0
 	for _ in range(args.max_steps):
-		cur, _ = env.panda_arm.ee_pose(to_euler=False)
+		cur, _ = arm(env).ee_pose(to_euler=False)
 		if np.linalg.norm(target - cur) < REACHED:
 			break
 		status, ik_err, wait = move_step(env, target)
 		statuses.append(status)
 		ik_errs.append(ik_err)
 		waits.append(wait)
-		_, q = env.panda_arm.ee_pose(to_euler=False)
+		_, q = arm(env).ee_pose(to_euler=False)
 		drift = max(drift, quat_angle_deg(q0, q))
 		if len(statuses) >= 3 and all(s != 'ok' for s in statuses[-3:]):
 			break   # stuck: 3 refused moves in a row
 
-	cur, _ = env.panda_arm.ee_pose(to_euler=False)
+	cur, _ = arm(env).ee_pose(to_euler=False)
 	return dict(
 		family=k, x_rot=fam[4], y_rot=fam[5], tilt_ok=tilt_ok,
 		target_x=round(target[X], 3), target_y=round(target[Y], 3), target_z=round(target[Z], 3),
@@ -309,7 +322,7 @@ def mode_search(env, families, selected):
 # ---------------------------------------------------------------------------------- probe mode
 
 def robot_name(env):
-	return 'ur5e' if hasattr(env.panda_arm, 'forward_K') else 'panda'
+	return 'ur5e' if hasattr(arm(env), 'forward_K') else 'panda'
 
 
 def link_names(body):
@@ -364,7 +377,7 @@ def near_links(env, nodes, names, margin=0.01):
 	"""Robot links with tube nodes within margin of their bounding box: {link name: node count}."""
 	out = {}
 	for link, name in names.items():
-		lo, hi = p.getAABB(env.panda_id, link)
+		lo, hi = p.getAABB(robot_id(env), link)
 		lo, hi = np.asarray(lo) - margin, np.asarray(hi) + margin
 		n = int(np.sum(np.all((nodes >= lo) & (nodes <= hi), axis=1)))
 		if n:
@@ -375,10 +388,10 @@ def near_links(env, nodes, names, margin=0.01):
 def contacts(env, names):
 	"""Contact points of the tube with other bodies (PyBullet may report none for soft bodies)."""
 	out = {}
-	bodies = {env.panda_id: 'robot', env.cube_id: 'cube', env.plane_id: 'floor', env.frite_id: 'tube'}
+	bodies = {robot_id(env): 'robot', env.cube_id: 'cube', env.plane_id: 'floor', env.frite_id: 'tube'}
 	for c in p.getContactPoints(bodyA=env.frite_id):
 		b, link = c[2], c[4]
-		key = bodies.get(b, 'body{}'.format(b)) + ('/' + names.get(link, str(link)) if b == env.panda_id else '')
+		key = bodies.get(b, 'body{}'.format(b)) + ('/' + names.get(link, str(link)) if b == robot_id(env) else '')
 		out[key] = out.get(key, 0) + 1
 	return out
 
@@ -405,13 +418,13 @@ def mode_probe(env, families):
 	if args.gui:
 		look_at_gripper(env)
 		print("GUI: watch the gripper and the top of the tube (mouse wheel = zoom, ctrl + left drag = rotate)", flush=True)
-	names = link_names(env.panda_id)
-	movable = [i for i in range(p.getNumJoints(env.panda_id)) if p.getJointInfo(env.panda_id, i)[2] != p.JOINT_FIXED]
-	center = np.asarray(env.panda_arm.ee_pose(to_euler=False)[0]) - np.array([0.0, 0.0, 0.35])
+	names = link_names(robot_id(env))
+	movable = [i for i in range(p.getNumJoints(robot_id(env))) if p.getJointInfo(robot_id(env), i)[2] != p.JOINT_FIXED]
+	center = np.asarray(arm(env).ee_pose(to_euler=False)[0]) - np.array([0.0, 0.0, 0.35])
 
 	rows, t0 = [], time.time()
 	nodes_prev = tube_nodes(env)
-	ee_first, _ = env.panda_arm.ee_pose(to_euler=False)
+	ee_first, _ = arm(env).ee_pose(to_euler=False)
 	images = snapshot(folder, 't000', center)
 	next_img = 10.0
 	print("   t(s)  tube_move_mm  tracked_move_mm  gripper_move_mm  gripper_from_arrival_mm  max_joint_speed  near_links / contacts", flush=True)
@@ -420,9 +433,9 @@ def mode_probe(env, families):
 		time.sleep(0.5)
 		t = time.time() - t0
 		nodes = tube_nodes(env)
-		ee, _ = env.panda_arm.ee_pose(to_euler=False)
+		ee, _ = arm(env).ee_pose(to_euler=False)
 		tracked = [i[0] for i in env.id_frite_to_follow]
-		speeds = [abs(p.getJointState(env.panda_id, i)[1]) for i in movable]
+		speeds = [abs(p.getJointState(robot_id(env), i)[1]) for i in movable]
 		r = dict(t_s=round(t, 1),
 			tube_move_mm=round(1000 * float(np.max(np.linalg.norm(nodes - nodes_prev, axis=1))), 3),
 			tracked_move_mm=round(1000 * float(np.max(np.linalg.norm(nodes[tracked] - nodes_prev[tracked], axis=1))), 3),
@@ -459,7 +472,7 @@ def mode_probe(env, families):
 def look_at_gripper(env):
 	"""GUI: camera on the gripper and the top of the tube, side panels hidden."""
 	p.configureDebugVisualizer(p.COV_ENABLE_GUI, 0)
-	ee, _ = env.panda_arm.ee_pose(to_euler=False)
+	ee, _ = arm(env).ee_pose(to_euler=False)
 	p.resetDebugVisualizerCamera(cameraDistance=0.45, cameraYaw=60, cameraPitch=-20,
 		cameraTargetPosition=[ee[0], ee[1], ee[2] - 0.08])
 
@@ -470,8 +483,8 @@ HAND_LINKS = ['hand_e_link', 'hande_left_finger', 'hande_right_finger']
 
 
 def finger_ids(env):
-	if hasattr(env.panda_arm, '_finger_joint_ids'):
-		return list(env.panda_arm._finger_joint_ids)
+	if hasattr(arm(env), '_finger_joint_ids'):
+		return list(arm(env)._finger_joint_ids)
 	return [10, 11]   # Panda code before the UR5e switch: hard-coded finger joints
 
 
@@ -479,35 +492,35 @@ def setup_hold_fingers(force, gain):
 	"""Hold the fingers where they are (open, as after the reset) with a position motor."""
 	def setup(env):
 		for j in finger_ids(env):
-			pos = p.getJointState(env.panda_id, j)[0]
-			p.setJointMotorControl2(env.panda_id, j, p.POSITION_CONTROL, targetPosition=pos, positionGain=gain, force=force)
+			pos = p.getJointState(robot_id(env), j)[0]
+			p.setJointMotorControl2(robot_id(env), j, p.POSITION_CONTROL, targetPosition=pos, positionGain=gain, force=force)
 	return setup
 
 
 def setup_free_fingers(env):
 	"""Turn off the default motor of the fingers: nothing holds them."""
 	for j in finger_ids(env):
-		p.setJointMotorControl2(env.panda_id, j, p.VELOCITY_CONTROL, targetVelocity=0, force=0)
+		p.setJointMotorControl2(robot_id(env), j, p.VELOCITY_CONTROL, targetVelocity=0, force=0)
 
 
 def setup_no_hand_collision(env):
 	"""No collision between the tube and the gripper links (the anchors are kept)."""
-	names = {v: k for k, v in link_names(env.panda_id).items()}
+	names = {v: k for k, v in link_names(robot_id(env)).items()}
 	for n in HAND_LINKS:
 		if n in names:
-			p.setCollisionFilterPair(env.frite_id, env.panda_id, -1, names[n], 0)
+			p.setCollisionFilterPair(env.frite_id, robot_id(env), -1, names[n], 0)
 
 
 def setup_strong_arm(env):
 	"""Arm motors 10x stronger (500 -> 5000)."""
-	env.panda_arm._l_forces = np.float32(np.array([5000.0] * len(env.panda_arm._l_forces)))
+	arm(env)._l_forces = np.float32(np.array([5000.0] * len(arm(env)._l_forces)))
 
 
 def watch(env, seconds, dt=0.25):
 	"""After arrival: per-joint top speed, finger travel, tube movement and robot contacts."""
-	names = link_names(env.panda_id)
-	jnames = {i: p.getJointInfo(env.panda_id, i)[1].decode() for i in range(p.getNumJoints(env.panda_id))}
-	movable = [i for i in jnames if p.getJointInfo(env.panda_id, i)[2] != p.JOINT_FIXED]
+	names = link_names(robot_id(env))
+	jnames = {i: p.getJointInfo(robot_id(env), i)[1].decode() for i in range(p.getNumJoints(robot_id(env)))}
+	movable = [i for i in jnames if p.getJointInfo(robot_id(env), i)[2] != p.JOINT_FIXED]
 	fingers = [j for j in finger_ids(env) if j in movable]
 	top = {i: 0.0 for i in movable}
 	fpos = {j: [] for j in fingers}
@@ -518,9 +531,9 @@ def watch(env, seconds, dt=0.25):
 	while time.time() - t0 < seconds:
 		time.sleep(dt)
 		for i in movable:
-			top[i] = max(top[i], abs(p.getJointState(env.panda_id, i)[1]))
+			top[i] = max(top[i], abs(p.getJointState(robot_id(env), i)[1]))
 		for j in fingers:
-			fpos[j].append(p.getJointState(env.panda_id, j)[0])
+			fpos[j].append(p.getJointState(robot_id(env), j)[0])
 		nodes = tube_nodes(env)
 		moves.append(1000 * float(np.max(np.linalg.norm(nodes[tracked] - prev[tracked], axis=1))))
 		prev = nodes

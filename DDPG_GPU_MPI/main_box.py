@@ -31,10 +31,10 @@ from datetime import datetime
 import pybullet as p
 from mpi4py import MPI
 
-import gym_panda_frite
+import gym_ur5e_frite
 from database_frite import Database_Frite
 
-from gym_panda_frite.envs.environment import Environment
+from gym_ur5e_frite.envs.environment import Environment
 
 from json_decoder import JsonDecoder
 
@@ -69,7 +69,7 @@ def test_limits_pos(env, euler_angle_to_add):
 		env.debug_gui.draw_text("corner_p1", a_text = "p1", a_pos = p1, a_size = 1.5, a_color = [1, 0, 0])
 	
 		p1_truncated = env.truncate_array(p1,3)
-		q_final_p1, _, _, is_inside_limits =  env.panda_arm.calculateInverseKinematics(p1_truncated, env.initial_orien_gripper, euler_angle_to_add)
+		q_final_p1, _, _, is_inside_limits =  env.ur5e_arm.calculateInverseKinematics(p1_truncated, env.initial_orien_gripper, euler_angle_to_add)
 		
 		if (is_inside_limits):
 			env.debug_gui.draw_cross("corner_p1", a_pos = p1, a_color = [0, 1, 0] )
@@ -83,7 +83,7 @@ def test_limits_pos(env, euler_angle_to_add):
 		env.debug_gui.draw_text("corner_p2", a_text = "p2", a_pos = p2, a_size = 1.5, a_color = [1, 0, 0])
 
 		p2_truncated = env.truncate_array(p2,3)
-		q_final_p2, _, _, is_inside_limits =  env.panda_arm.calculateInverseKinematics(p2_truncated, env.initial_orien_gripper, euler_angle_to_add)
+		q_final_p2, _, _, is_inside_limits =  env.ur5e_arm.calculateInverseKinematics(p2_truncated, env.initial_orien_gripper, euler_angle_to_add)
 		
 		if (is_inside_limits):
 			env.debug_gui.draw_cross("corner_p2", a_pos = p2, a_color = [0, 1, 0] )
@@ -98,7 +98,7 @@ def test_limits_pos(env, euler_angle_to_add):
 		env.debug_gui.draw_text("corner_p3", a_text = "p3", a_pos = p3, a_size = 1.5, a_color = [1, 0, 0])
 
 		p3_truncated = env.truncate_array(p3,3)
-		q_final_p3, _, _, is_inside_limits =  env.panda_arm.calculateInverseKinematics(p3_truncated, env.initial_orien_gripper, euler_angle_to_add)
+		q_final_p3, _, _, is_inside_limits =  env.ur5e_arm.calculateInverseKinematics(p3_truncated, env.initial_orien_gripper, euler_angle_to_add)
 		
 		if (is_inside_limits):
 			env.debug_gui.draw_cross("corner_p3", a_pos = p3, a_color = [0, 1, 0] )
@@ -113,7 +113,7 @@ def test_limits_pos(env, euler_angle_to_add):
 		env.debug_gui.draw_text("corner_p4", a_text = "p4", a_pos = p4, a_size = 1.5, a_color = [1, 0, 0])
 
 		p4_truncated = env.truncate_array(p4,3)
-		q_final_p4, _, _, is_inside_limits =  env.panda_arm.calculateInverseKinematics(p4_truncated, env.initial_orien_gripper, euler_angle_to_add)
+		q_final_p4, _, _, is_inside_limits =  env.ur5e_arm.calculateInverseKinematics(p4_truncated, env.initial_orien_gripper, euler_angle_to_add)
 		
 		if (is_inside_limits):
 			env.debug_gui.draw_cross("corner_p4", a_pos = p4, a_color = [0, 1, 0] )
@@ -127,7 +127,7 @@ def test_limits_pos(env, euler_angle_to_add):
 		env.debug_gui.draw_text("corner_p5", a_text = "p5", a_pos = p5, a_size = 1.5, a_color = [1, 0, 0])
 
 		p5_truncated = env.truncate_array(p5,3)
-		q_final_p5, _, _, is_inside_limits =  env.panda_arm.calculateInverseKinematics(p5_truncated, env.initial_orien_gripper, euler_angle_to_add)
+		q_final_p5, _, _, is_inside_limits =  env.ur5e_arm.calculateInverseKinematics(p5_truncated, env.initial_orien_gripper, euler_angle_to_add)
 		
 		if (is_inside_limits):
 			env.debug_gui.draw_cross("corner_p5", a_pos = p5, a_color = [0, 1, 0] )
@@ -141,7 +141,7 @@ def test_limits_pos(env, euler_angle_to_add):
 		env.debug_gui.draw_text("corner_p6", a_text = "p6", a_pos = p6, a_size = 1.5, a_color = [1, 0, 0])
 
 		p6_truncated = env.truncate_array(p6,3)
-		q_final_p6, _, _, is_inside_limits =  env.panda_arm.calculateInverseKinematics(p6_truncated, env.initial_orien_gripper, euler_angle_to_add)
+		q_final_p6, _, _, is_inside_limits =  env.ur5e_arm.calculateInverseKinematics(p6_truncated, env.initial_orien_gripper, euler_angle_to_add)
 		
 		if (is_inside_limits):
 			env.debug_gui.draw_cross("corner_p6", a_pos = p6, a_color = [0, 1, 0] )
@@ -155,7 +155,7 @@ def test_limits_pos(env, euler_angle_to_add):
 		env.debug_gui.draw_text("corner_p7", a_text = "p7", a_pos = p7, a_size = 1.5, a_color = [1, 0, 0])
 
 		p7_truncated = env.truncate_array(p7,3)
-		q_final_p7, _, _, is_inside_limits =  env.panda_arm.calculateInverseKinematics(p7_truncated, env.initial_orien_gripper, euler_angle_to_add)
+		q_final_p7, _, _, is_inside_limits =  env.ur5e_arm.calculateInverseKinematics(p7_truncated, env.initial_orien_gripper, euler_angle_to_add)
 		
 		if (is_inside_limits):
 			env.debug_gui.draw_cross("corner_p7", a_pos = p7, a_color = [0, 1, 0] )
@@ -170,7 +170,7 @@ def test_limits_pos(env, euler_angle_to_add):
 		env.debug_gui.draw_text("corner_p8", a_text = "p8", a_pos = p8, a_size = 1.5, a_color = [1, 0, 0])
 
 		p8_truncated = env.truncate_array(p8,3)
-		q_final_p8, _, _, is_inside_limits =  env.panda_arm.calculateInverseKinematics(p8_truncated, env.initial_orien_gripper, euler_angle_to_add)
+		q_final_p8, _, _, is_inside_limits =  env.ur5e_arm.calculateInverseKinematics(p8_truncated, env.initial_orien_gripper, euler_angle_to_add)
 		
 		if (is_inside_limits):
 			env.debug_gui.draw_cross("corner_p8", a_pos = p8, a_color = [0, 1, 0] )
@@ -265,8 +265,8 @@ if __name__ == '__main__':
 			button_show_angle = p.addUserDebugParameter("SHOW ANGLE", 1, 0, 1)
 			previous_value_button_show_angle = p.readUserDebugParameter(button_show_angle)
 			
-			button_reset_panda = p.addUserDebugParameter("RESET PANDA", 1, 0, 1)
-			previous_value_button_reset_panda = p.readUserDebugParameter(button_reset_panda)
+			button_reset_ur5e = p.addUserDebugParameter("RESET UR5E", 1, 0, 1)
+			previous_value_button_reset_ur5e = p.readUserDebugParameter(button_reset_ur5e)
 			
 			button_test_corners = p.addUserDebugParameter("TEST CORNERS", 1, 0, 1)
 			previous_value_button_test_corners = p.readUserDebugParameter(button_test_corners)
@@ -287,7 +287,7 @@ if __name__ == '__main__':
 			previous_value_button_last_db_box = p.readUserDebugParameter(button_last_db_box)
 			
 			env.set_gripper_orientation_to_add(0.0, 0.0, 0.0)
-			env.set_panda_initial_joints_positions()
+			env.set_ur5e_initial_joints_positions()
 			env.update_gripper_orientation_bullet()
 			
 			reset_user_debug_parameters = False
@@ -296,7 +296,7 @@ if __name__ == '__main__':
 		current_value_button_show_goal_box = p.readUserDebugParameter(button_show_goal_box)
 		current_value_button_remove_goal_box = p.readUserDebugParameter(button_remove_goal_box)
 		
-		current_value_button_reset_panda = p.readUserDebugParameter(button_reset_panda)
+		current_value_button_reset_ur5e = p.readUserDebugParameter(button_reset_ur5e)
 		current_value_button_test_corners = p.readUserDebugParameter(button_test_corners)
 		current_value_button_move_to_corners = p.readUserDebugParameter(button_move_to_corners)
 		current_value_button_reload_json = p.readUserDebugParameter(button_reload_json)
@@ -391,13 +391,13 @@ if __name__ == '__main__':
 			print("Show angle, euler to add = {}".format(euler_angle_to_add))
 			
 			env.set_gripper_orientation_to_add(euler_angle_to_add[0], euler_angle_to_add[1], euler_angle_to_add[2])
-			env.set_panda_initial_joints_positions()
+			env.set_ur5e_initial_joints_positions()
 			env.update_gripper_orientation_bullet()
 		
-		if current_value_button_reset_panda != previous_value_button_reset_panda:
-			previous_value_button_reset_panda = current_value_button_reset_panda
+		if current_value_button_reset_ur5e != previous_value_button_reset_ur5e:
+			previous_value_button_reset_ur5e = current_value_button_reset_ur5e
 			env.set_gripper_orientation_to_add(0.0, 0.0, 0.0)
-			env.set_panda_initial_joints_positions()
+			env.set_ur5e_initial_joints_positions()
 			env.update_gripper_orientation_bullet()
 
 		if current_value_button_test_corners != previous_value_button_test_corners:
@@ -409,35 +409,35 @@ if __name__ == '__main__':
 			
 			print("Start move to corners !")
 			
-			env.panda_arm.execute_qvalues(q_final_p1)
+			env.ur5e_arm.execute_qvalues(q_final_p1)
 			max_distance, time_elapsed = env.wait_until_frite_deform_ended()
 			print("Move to p1 with max_distance={}, time elapsed={}".format(max_distance,time_elapsed))
 			
-			env.panda_arm.execute_qvalues(q_final_p2)
+			env.ur5e_arm.execute_qvalues(q_final_p2)
 			max_distance, time_elapsed = env.wait_until_frite_deform_ended()
 			print("Move to p2 with max_distance={}, time elapsed={}".format(max_distance,time_elapsed))
 			
-			env.panda_arm.execute_qvalues(q_final_p4)
+			env.ur5e_arm.execute_qvalues(q_final_p4)
 			max_distance, time_elapsed = env.wait_until_frite_deform_ended()
 			print("Move to p4 with max_distance={}, time elapsed={}".format(max_distance,time_elapsed))
 			
-			env.panda_arm.execute_qvalues(q_final_p3)
+			env.ur5e_arm.execute_qvalues(q_final_p3)
 			max_distance, time_elapsed = env.wait_until_frite_deform_ended()
 			print("Move to p3 with max_distance={}, time elapsed={}".format(max_distance,time_elapsed))
 			
-			env.panda_arm.execute_qvalues(q_final_p5)
+			env.ur5e_arm.execute_qvalues(q_final_p5)
 			max_distance, time_elapsed = env.wait_until_frite_deform_ended()
 			print("Move to p5 with max_distance={}, time elapsed={}".format(max_distance,time_elapsed))
 			
-			env.panda_arm.execute_qvalues(q_final_p6)
+			env.ur5e_arm.execute_qvalues(q_final_p6)
 			max_distance, time_elapsed = env.wait_until_frite_deform_ended()
 			print("Move to p6 with max_distance={}, time elapsed={}".format(max_distance,time_elapsed))
 			
-			env.panda_arm.execute_qvalues(q_final_p8)
+			env.ur5e_arm.execute_qvalues(q_final_p8)
 			max_distance, time_elapsed = env.wait_until_frite_deform_ended()
 			print("Move to p8 with max_distance={}, time elapsed={}".format(max_distance,time_elapsed))
 			
-			env.panda_arm.execute_qvalues(q_final_p7)
+			env.ur5e_arm.execute_qvalues(q_final_p7)
 			max_distance, time_elapsed = env.wait_until_frite_deform_ended()
 			print("Move to p7 with max_distance={}, time elapsed={}".format(max_distance,time_elapsed))
 

@@ -1,7 +1,7 @@
 """
 Helpers to train / run the agents with the CrossQ of sbx (Stable Baselines Jax).
 
-- BulletEnvAdapter : turns a gym_panda_frite env (reset_bullet / step_bullet API)
+- BulletEnvAdapter : turns a gym_ur5e_frite env (reset_bullet / step_bullet API)
   into a standard gymnasium.Env usable by sbx.
 - EpisodeLoggerCallback : writes mean/min/max rewards files, log file,
   periodic saves, and stops after a given number of episodes.
@@ -31,7 +31,7 @@ def to_gymnasium_box(space):
 
 class BulletEnvAdapter(gymnasium.Env):
 	"""
-	Wrap a gym_panda_frite env so sbx can drive it.
+	Wrap a gym_ur5e_frite env so sbx can drive it.
 
 	reset() : optionally reset_env_bullet() (reload the whole pybullet world), then reset_bullet().
 	step()  : step_bullet(), episode ends when :
@@ -39,7 +39,7 @@ class BulletEnvAdapter(gymnasium.Env):
 	              (by default reaching the goal does NOT end the episode, as in
 	              the old MPI loop; done is passed in info['goal_reached'])
 	            - early_stop=True and goal reached       -> terminated
-	              ("ddpg": {"early_stop": true} in config.json)
+	              ("crossq": {"early_stop": true} in config.json)
 	            - simulation exploded (info['exploded']) -> truncated, and the
 	              world is reloaded at the next reset. The exploded transition is
 	              replaced by the last valid observation (reward of the previous step)
@@ -78,7 +78,7 @@ class BulletEnvAdapter(gymnasium.Env):
 
 		out = self.env.reset_bullet()
 		info = {}
-		# PandaFriteEnvWrapperReward* return (obs, initial_error), rotation gripper env returns obs only
+		# UR5eFriteEnvWrapperReward* return (obs, initial_error), rotation gripper env returns obs only
 		if isinstance(out, tuple):
 			obs, initial_error = out
 			info['initial_error'] = initial_error
@@ -241,21 +241,21 @@ class EpisodeLoggerCallback(BaseCallback):
 			f.close()
 
 
-def resolve_n_envs(ddpg_config, cli_n_envs, gui=False):
-	"""Number of parallel envs: --n_envs N from the command line wins over "ddpg": {"n_envs"}.
+def resolve_n_envs(crossq_config, cli_n_envs, gui=False):
+	"""Number of parallel envs: --n_envs N from the command line wins over "crossq": {"n_envs"}.
 
 	--n_envs N works like the old `mpirun -n N`: n_episodes is then per env, and
 	gradient_steps is set to N so each transition still gets one update (Annex A.4, point 2).
 	The GUI shows one simulation, so it forces 1 env, and then 1 update per transition.
 	"""
-	n_envs = cli_n_envs if cli_n_envs is not None else ddpg_config.get("n_envs", 1)
+	n_envs = cli_n_envs if cli_n_envs is not None else crossq_config.get("n_envs", 1)
 	if gui and n_envs > 1:
-		print("GUI mode : force ddpg_n_envs = 1 and ddpg_gradient_steps = 1")
+		print("GUI mode : force crossq_n_envs = 1 and crossq_gradient_steps = 1")
 		n_envs = 1
-		ddpg_config["gradient_steps"] = 1
+		crossq_config["gradient_steps"] = 1
 	elif cli_n_envs is not None:
-		ddpg_config["gradient_steps"] = n_envs
-	ddpg_config["n_envs"] = n_envs
+		crossq_config["gradient_steps"] = n_envs
+	crossq_config["n_envs"] = n_envs
 	return n_envs
 
 
@@ -263,29 +263,29 @@ def init_wandb(config_file, config_data, n_envs):
 	"""Start a W&B run with a name that says which training it is, e.g.
 	"Agent_p/reward_max | cross-q | 32 envs, grad 32, batch 256, early stop | 12-18 11:25".
 	Runs of the same config share a group, and the curves are plotted against the round."""
-	ddpg_config = config_data["ddpg"]
+	crossq_config = config_data["crossq"]
 	parts = os.path.normpath(config_file).split(os.sep)
 	agent = "/".join(parts[parts.index("train") + 1:-1]) if "train" in parts else os.path.dirname(config_file)
 	try:
 		branch = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=os.path.dirname(os.path.abspath(__file__)), stderr=subprocess.DEVNULL, text=True).strip()
 	except (OSError, subprocess.CalledProcessError):
 		branch = "no-git"
-	episodes = "early stop" if ddpg_config.get("early_stop", False) else "full episodes"
-	settings = "{} env{}, grad {}, batch {}, {}".format(n_envs, "s" if n_envs > 1 else "", ddpg_config.get("gradient_steps", 1), ddpg_config["batch_size"], episodes)
+	episodes = "early stop" if crossq_config.get("early_stop", False) else "full episodes"
+	settings = "{} env{}, grad {}, batch {}, {}".format(n_envs, "s" if n_envs > 1 else "", crossq_config.get("gradient_steps", 1), crossq_config["batch_size"], episodes)
 	name = "{} | {} | {} | {}".format(agent, branch, settings, datetime.now().strftime("%m-%d %H:%M"))
 	wandb.init(project="multiac6", name=name, group=agent, tags=[branch, agent, episodes], config=config_data)
 	wandb.define_metric("episode")
 	wandb.define_metric("reward/*", step_metric="episode")
 
 
-def warn_if_buffer_too_small(ddpg_config, n_episodes, n_steps, n_envs):
+def warn_if_buffer_too_small(crossq_config, n_episodes, n_steps, n_envs):
 	# the old ranks never dropped a transition, so the shared buffer should hold them all (Annex A.4, point 3)
 	n_transitions = n_episodes * n_steps * n_envs
-	if ddpg_config["max_memory_size"] < n_transitions:
-		print("WARNING : max_memory_size = {} < {} transitions of this training, the oldest will be dropped".format(ddpg_config["max_memory_size"], n_transitions))
+	if crossq_config["max_memory_size"] < n_transitions:
+		print("WARNING : max_memory_size = {} < {} transitions of this training, the oldest will be dropped".format(crossq_config["max_memory_size"], n_transitions))
 
 
-def crossq_kwargs(ddpg_config):
+def crossq_kwargs(crossq_config):
 	# Same hyperparameters as ManeuverNet (Deflesselle et al., arXiv 2602.14726, Table II and its
 	# config hourglass_1_2.toml), which are also sbx CrossQ's defaults.
 	# ManeuverNet trains 1 env with 1 update per transition. With n_envs parallel envs,
@@ -296,14 +296,14 @@ def crossq_kwargs(ddpg_config):
 	# Adam with beta1 = 0.5.
 	return dict(
 		learning_rate=1e-3,                 # actor and critic (ManeuverNet: alpha_A = alpha_C = 1e-3)
-		buffer_size=ddpg_config["max_memory_size"],
+		buffer_size=crossq_config["max_memory_size"],
 		replay_buffer_class=GoalDoneReplayBuffer,   # done = goal reached, as in the old memory.push
 		replay_buffer_kwargs=dict(handle_timeout_termination=False),
 		learning_starts=100,                # sbx CrossQ default, not set in ManeuverNet's config
-		batch_size=ddpg_config["batch_size"],   # 256 in every training config, as in ManeuverNet
+		batch_size=crossq_config["batch_size"],   # 256 in every training config, as in ManeuverNet
 		gamma=0.99,
 		train_freq=1,
-		gradient_steps=ddpg_config.get("gradient_steps", 1),
+		gradient_steps=crossq_config.get("gradient_steps", 1),
 		policy_delay=3,                     # actor updated once every 3 critic updates
 		ent_coef="auto",
 		target_entropy="auto",
@@ -315,12 +315,12 @@ def crossq_kwargs(ddpg_config):
 	)
 
 
-def make_crossq(vec_env, ddpg_config, n_envs, seed):
-	return CrossQ("MlpPolicy", vec_env, seed=seed, verbose=0, **crossq_kwargs(ddpg_config))
+def make_crossq(vec_env, crossq_config, n_envs, seed):
+	return CrossQ("MlpPolicy", vec_env, seed=seed, verbose=0, **crossq_kwargs(crossq_config))
 
 
-def load_crossq(path, vec_env=None, ddpg_config=None, n_envs=1):
-	"""Load a saved sbx CrossQ (path with or without .zip). Give vec_env + ddpg_config to continue training."""
+def load_crossq(path, vec_env=None, crossq_config=None, n_envs=1):
+	"""Load a saved sbx CrossQ (path with or without .zip). Give vec_env + crossq_config to continue training."""
 	if vec_env is None:
 		model = CrossQ.load(path)
 	else:

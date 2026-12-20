@@ -32,13 +32,13 @@ from datetime import datetime
 from mpi4py import MPI
 import pybullet as p
 
-import gym_panda_frite
+import gym_ur5e_frite
 from database_frite import Database_Frite
 
-from gym_panda_frite.envs.environment import Environment
-from gym_panda_frite.envs.panda_frite_env_wrapper_reward_max import PandaFriteEnvWrapperRewardMax
-from gym_panda_frite.envs.panda_frite_env_wrapper_reward_mean import PandaFriteEnvWrapperRewardMean
-from gym_panda_frite.envs.panda_frite_env_wrapper_reward_dtw import PandaFriteEnvWrapperRewardDTW
+from gym_ur5e_frite.envs.environment import Environment
+from gym_ur5e_frite.envs.ur5e_frite_env_wrapper_reward_max import UR5eFriteEnvWrapperRewardMax
+from gym_ur5e_frite.envs.ur5e_frite_env_wrapper_reward_mean import UR5eFriteEnvWrapperRewardMean
+from gym_ur5e_frite.envs.ur5e_frite_env_wrapper_reward_dtw import UR5eFriteEnvWrapperRewardDTW
 
 from json_decoder import JsonDecoder
 
@@ -74,10 +74,10 @@ def main():
 	print("env_random_seed = {}".format(env_random_seed))
 	print("env_time_set_action = {}".format(env_time_set_action))
 	
-	ddpg_cuda = json_decoder.config_data["ddpg"]["cuda"]
-	ddpg_max_memory_size = json_decoder.config_data["ddpg"]["max_memory_size"]
-	ddpg_batch_size = json_decoder.config_data["ddpg"]["batch_size"]
-	ddpg_log_interval = json_decoder.config_data["ddpg"]["log_interval"]
+	ddpg_cuda = json_decoder.config_data["crossq"]["cuda"]
+	ddpg_max_memory_size = json_decoder.config_data["crossq"]["max_memory_size"]
+	ddpg_batch_size = json_decoder.config_data["crossq"]["batch_size"]
+	ddpg_log_interval = json_decoder.config_data["crossq"]["log_interval"]
 	
 	print("** DDPG PARAMETERS **")
 	print("ddpg_cuda = {}".format(ddpg_cuda))
@@ -110,12 +110,12 @@ def main():
 	
 	# what kind of reward ? ( 0 = Mean, 1 = Max, 2 = DTW)
 	if env_reward_type == 0:
-			env = PandaFriteEnvWrapperRewardMean(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
+			env = UR5eFriteEnvWrapperRewardMean(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
 	elif env_reward_type == 1:
-			env = PandaFriteEnvWrapperRewardMax(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
+			env = UR5eFriteEnvWrapperRewardMax(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
 	
 	elif env_reward_type == 2:
-			env = PandaFriteEnvWrapperRewardDTW(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
+			env = UR5eFriteEnvWrapperRewardDTW(gym.make(env_name, database=db, json_decoder = json_decoder, env_pybullet=env_pybullet, gui=args.gui, env_rank=rank))
 	else:
 			raise RuntimeError("=> NO REWARD TYPE SPECIFIED INTO CONFIG FILE !!!!")
 			return

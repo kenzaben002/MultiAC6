@@ -12,16 +12,15 @@ Institut Pascal UMR6602
 melodie.daniel@sigma-clermont.fr
 """
 
-
 from gym import Wrapper
 import numpy as np
 
-class PandaFriteEnvWrapperRewardDTW(Wrapper):
+class UR5eFriteEnvWrapperRewardMean(Wrapper):
 	
 	def __init__(self, env):
 		super().__init__(env)
 		self.env = env
-		print("$$$$$ CONSTRUCTOR PandaFriteEnvWrapperRewardDTW $$$$$")
+		print("$$$$$ CONSTRUCTOR UR5eFriteEnvWrapperRewardMean $$$$$")
 		
 	def get_action_space_low(self):
 		return self.env.get_action_space_low()
@@ -54,18 +53,17 @@ class PandaFriteEnvWrapperRewardDTW(Wrapper):
 		obs = self.env.reset_bullet()
 		
 		nb_mesh_to_follow = len(self.env.position_mesh_to_follow)
-		
 		sum_d = 0
 		
 		for i in range(nb_mesh_to_follow):
 			current_pos_mesh = obs[(self.env.pos_of_mesh_in_obs+(i*3)):(self.env.pos_of_mesh_in_obs+(i*3)+3)]
 			goal_pos_id_frite = self.env.goal[i]
-			d =  np.linalg.norm(current_pos_mesh - goal_pos_id_frite, axis=-1)
+			d =  np.linalg.norm(current_pos_mesh - goal_pos_id_frite, axis=-1)	
 			sum_d+=d
-			
-		sum_d = np.float32(sum_d)
+
+		d = np.float32(sum_d/nb_mesh_to_follow)
 		
-		reward = -sum_d
+		reward = -d
 		
 		return obs, reward
 		
@@ -85,27 +83,25 @@ class PandaFriteEnvWrapperRewardDTW(Wrapper):
 			current_pos_mesh = obs[(self.env.pos_of_mesh_in_obs+(i*3)):(self.env.pos_of_mesh_in_obs+(i*3)+3)]
 			goal_pos_id_frite = self.env.goal[i]
 			d =  np.linalg.norm(current_pos_mesh - goal_pos_id_frite, axis=-1)
-			
 			if (d > 2.0):
 				index_exploded = i
 				value_exploded = d
 				exploded = True
 				break	
-			
+				
 			sum_d+=d
-		
-		sum_d = np.float32(sum_d)
+
+		d = np.float32(sum_d/nb_mesh_to_follow)
 		
 		info = {
-			'is_success': self.env.is_success(sum_d),
-			'distance_error' : sum_d,
+			'is_success': self.env.is_success(d),
+			'distance_error' : d,
 			'exploded' : exploded,
 			'index_exploded' : index_exploded,
 			'value_exploded' : value_exploded,
-			
 		}
 
-		reward = -sum_d
+		reward = -d
 		
 		"""
 		if exploded:
@@ -114,10 +110,10 @@ class PandaFriteEnvWrapperRewardDTW(Wrapper):
 			self.env.previous_reward = reward
 		"""
 		
-		if (sum_d > self.env.distance_threshold):
+		if (d > self.env.distance_threshold):
 			done = False
 			
-		print("$$$$$ step_bullet PandaFriteEnvWrapperRewardDTW $$$$$")
+		print("$$$$$ step_bullet UR5eFriteEnvWrapperRewardMean $$$$$")
 		print("rank={}, episode={}, step={}, exploded={}, index_exploded={}, value_exploded={}".format(rank,episode,step,exploded,index_exploded,value_exploded))
 		print("obs={}".format(obs))
 		print("reward={}, done={}, info={}".format(reward,done,info))
@@ -128,7 +124,7 @@ class PandaFriteEnvWrapperRewardDTW(Wrapper):
 	
 	# ROS
 	
-	def reset_ros():
+	def reset_ros(self):
 		return self.env.reset_ros()
 		
 	def step_ros(self, action, rank=None, episode=None, step=None):
@@ -144,21 +140,22 @@ class PandaFriteEnvWrapperRewardDTW(Wrapper):
 			current_pos_mesh = obs[(self.env.pos_of_mesh_in_obs+(i*3)):(self.env.pos_of_mesh_in_obs+(i*3)+3)]
 			goal_pos_id_frite = self.env.goal[i]
 			d =  np.linalg.norm(current_pos_mesh - goal_pos_id_frite, axis=-1)
+				
 			sum_d+=d
-		
-		sum_d = np.float32(sum_d)
+
+		d = np.float32(sum_d/nb_mesh_to_follow)
 		
 		info = {
-			'is_success': self.env.is_success(sum_d),
-			'distance_error' : sum_d,
+			'is_success': self.env.is_success(d),
+			'distance_error' : d,
 		}
 
-		reward = -sum_d
+		reward = -d
 		
-		if (sum_d > self.env.distance_threshold):
+		if (d > self.env.distance_threshold):
 			done = False
 			
-		print("$$$$$ step_ros PandaFriteEnvWrapperRewardDTW $$$$$")
+		print("$$$$$ step_ros UR5eFriteEnvWrapperRewardMean $$$$$")
 		print("obs={}".format(obs))
 		print("reward={}, done={}, info={}".format(reward,done,info))
 		print("$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$")

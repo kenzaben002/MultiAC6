@@ -12,7 +12,7 @@ Institut Pascal UMR6602
 melodie.daniel@sigma-clermont.fr
 
 Adapted for the UR5e + Robotiq Hand-E (urdf/ur5e/ur5e_gripper.urdf).
-The class keeps the name PandaArm so the environment code does not change.
+The class was called PandaArm (and this file panda_robot.py) until it was renamed after the robot.
 """
 
 import os
@@ -25,7 +25,7 @@ import math
 
 from gym import error, spaces, utils
 
-from gym_panda_frite.envs.debug_gui import Debug_Gui
+from gym_ur5e_frite.envs.debug_gui import Debug_Gui
 
 from datetime import datetime
 
@@ -61,12 +61,12 @@ UR5E_DH = [
 TOOL0_TO_EE_Z = 0.1365  # ee_link offset along tool0 z (hand_e_link == tool0)
 
 
-class PandaArm():
+class UR5eArm():
 
 	def __init__(self, name = "UR5e", startPosition = None, startOrientation = None, a_debug_gui = None, a_ik_dh = None):
 		# a_ik_dh : IK_DH_UR5e (ik_dh_ur5e.py), created once by the env and used by calculateInverseKinematics
 		if a_ik_dh is None:
-			raise RuntimeError("=> PandaArm (UR5e) needs an IK_DH_UR5e solver (a_ik_dh) !!!")
+			raise RuntimeError("=> UR5eArm (UR5e) needs an IK_DH_UR5e solver (a_ik_dh) !!!")
 		self._ik_dh = a_ik_dh
 
 		self._debug_gui = a_debug_gui
@@ -199,7 +199,7 @@ class PandaArm():
 
 		return position
 
-	def printPandaAllInfo(self):
+	def printUR5eAllInfo(self):
 		print("=================================")
 		print("All robot joints info")
 		num_joints = p.getNumJoints(self._id)

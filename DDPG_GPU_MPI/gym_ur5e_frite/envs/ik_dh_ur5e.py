@@ -5,7 +5,7 @@ Laurent LEQUIEVRE and Melodie DANIEL, Institut Pascal UMR6602).
 Same method as IK_DH:
   - symbolic direct kinematics (sympy) from the robot DH parameters,
   - pose stored as the 12-vector A = [r00, r10, r20, r01, r11, r21, r02, r12, r22, x, y, z]
-    (the format returned by PandaArm.calculate_RT),
+    (the format returned by UR5eArm.calculate_RT),
   - symbolic Jacobian dA/dq, both compiled with numba,
   - incremental_ik: iterate q += pinv(J) * step * (A_final - A) from the home pose
     until every entry of A_final - A is below atol.

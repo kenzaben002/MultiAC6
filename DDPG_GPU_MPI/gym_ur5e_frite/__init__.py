@@ -4,13 +4,13 @@ from gym.envs.registration import register
 logger = logging.getLogger(__name__)
 
 register(
-    id='PandaFriteEnvComplete-v0',
-    entry_point='gym_panda_frite.envs:PandaFriteEnvComplete',
+    id='UR5eFriteEnvComplete-v0',
+    entry_point='gym_ur5e_frite.envs:UR5eFriteEnvComplete',
     kwargs={'database': None, 'json_decoder' : None, 'env_pybullet': None, 'gui': None, 'env_rank': None}
 )
 
 register(
-    id='PandaFriteEnvRotationGripper-v0',
-    entry_point='gym_panda_frite.envs:PandaFriteEnvRotationGripper',
+    id='UR5eFriteEnvRotationGripper-v0',
+    entry_point='gym_ur5e_frite.envs:UR5eFriteEnvRotationGripper',
     kwargs={'database': None, 'json_decoder' : None, 'env_rank': None}
 )
